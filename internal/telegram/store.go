@@ -1,0 +1,477 @@
+package telegram
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync"
+
+	"github.com/gotd/td/telegram/downloader/fileref"
+	"github.com/gotd/td/telegram/uploader"
+	"github.com/gotd/td/tg"
+
+	"teles3/internal/meta"
+)
+
+const (
+	// partAlign is the downloader part size; window offsets must be multiples of it.
+	partAlign = 512 << 10
+	// windowSize is how much one download stream fetches. Windows of a read are
+	// spread over the accounts and written to the client in order.
+	windowSize = 4 << 20
+	// MaxBlobSize is the largest document a regular account can upload (4000 parts of 512 KiB).
+	MaxBlobSize = 4000 * (512 << 10)
+	maxLocCache = 100_000
+)
+
+// Member is one account's access to one channel.
+type Member struct {
+	Account *Account
+	Channel Channel
+}
+
+// Backup is an account that keeps a copy of every blob in its own channel.
+type Backup struct {
+	Name    string
+	Storage Member // its view of the storage channel, the source of copies
+	Replica Member // its own channel
+}
+
+// ref is the blob reference kept in the metadata store. Document fields are
+// a cache for the primary account and may be empty.
+type ref struct {
+	MsgID      int    `json:"m"`
+	DocID      int64  `json:"i,omitempty"`
+	AccessHash int64  `json:"h,omitempty"`
+	FileRef    []byte `json:"r,omitempty"`
+}
+
+type StoreOptions struct {
+	UploadThreads   int // parts of one upload in flight; 0 keeps the library default
+	DownloadWindows int // windows of one read in flight, over all accounts
+	MaxUploads      int // uploads running at once
+	Logger          *slog.Logger
+}
+
+// Store is a blob.Store over the storage channel: the primary account
+// uploads, every member account downloads, backups hold copies.
+type Store struct {
+	primary Member
+	readers []Member
+	backups []Backup
+	meta    *meta.Store
+	opts    StoreOptions
+	uploads chan struct{}
+	wake    []chan struct{} // one per backup, nudged after uploads
+	log     *slog.Logger
+
+	mu   sync.Mutex
+	locs map[locKey]*tg.InputDocumentFileLocation
+}
+
+type locKey struct {
+	account string
+	channel int64
+	msg     int
+}
+
+// source is one place a blob can be read from.
+type source struct {
+	member Member
+	msg    int
+}
+
+func NewStore(primary Member, helpers []Member, backups []Backup, m *meta.Store, opts StoreOptions) *Store {
+	readers := append([]Member{primary}, helpers...)
+	if opts.DownloadWindows <= 0 {
+		opts.DownloadWindows = min(4*(len(readers)+len(backups)), 16)
+	}
+	if opts.MaxUploads <= 0 {
+		opts.MaxUploads = 4
+	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
+	s := &Store{
+		primary: primary,
+		readers: readers,
+		backups: backups,
+		meta:    m,
+		opts:    opts,
+		uploads: make(chan struct{}, opts.MaxUploads),
+		log:     opts.Logger,
+		locs:    map[locKey]*tg.InputDocumentFileLocation{},
+	}
+	for range backups {
+		s.wake = append(s.wake, make(chan struct{}, 1))
+	}
+	return s
+}
+
+func randomInt64() int64 {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(err)
+	}
+	return int64(binary.LittleEndian.Uint64(b[:]))
+}
+
+func (s *Store) Put(ctx context.Context, r io.Reader, size int64) (string, error) {
+	if size <= 0 || size > MaxBlobSize {
+		return "", fmt.Errorf("blob size %d out of range", size)
+	}
+	select {
+	case s.uploads <- struct{}{}:
+		defer func() { <-s.uploads }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	var id [8]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	msg, doc, err := s.sendFile(ctx, "blob-"+hex.EncodeToString(id[:])+".bin", r, size)
+	if err != nil {
+		return "", err
+	}
+	if doc.Size != size {
+		s.deleteQuietly(s.primary, msg.ID)
+		return "", fmt.Errorf("telegram stored %d bytes, expected %d", doc.Size, size)
+	}
+	b, err := json.Marshal(ref{MsgID: msg.ID, DocID: doc.ID, AccessHash: doc.AccessHash, FileRef: doc.FileReference})
+	if err != nil {
+		return "", err
+	}
+	for _, w := range s.wake {
+		select {
+		case w <- struct{}{}:
+		default:
+		}
+	}
+	return string(b), nil
+}
+
+// sendFile uploads r as a document message of the storage channel.
+func (s *Store) sendFile(ctx context.Context, name string, r io.Reader, size int64) (*tg.Message, *tg.Document, error) {
+	up := s.primary.Account.Client.Uploader()
+	if s.opts.UploadThreads > 0 {
+		up = up.WithThreads(s.opts.UploadThreads)
+	}
+	file, err := up.Upload(ctx, uploader.NewUpload(name, r, size))
+	if err != nil {
+		return nil, nil, fmt.Errorf("upload: %w", err)
+	}
+	updates, err := s.primary.Account.API.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+		Silent: true,
+		Peer:   s.primary.Channel.peer(),
+		Media: &tg.InputMediaUploadedDocument{
+			ForceFile:  true,
+			File:       file,
+			MimeType:   "application/octet-stream",
+			Attributes: []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: name}},
+		},
+		RandomID: randomInt64(),
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("send document: %w", err)
+	}
+	msg, err := sentMessage(updates)
+	if err != nil {
+		return nil, nil, err
+	}
+	doc, err := messageDocument(msg)
+	if err != nil {
+		s.deleteQuietly(s.primary, msg.ID)
+		return nil, nil, err
+	}
+	return msg, doc, nil
+}
+
+func sentMessage(updates tg.UpdatesClass) (*tg.Message, error) {
+	for _, u := range updateList(updates) {
+		if m, ok := u.(*tg.UpdateNewChannelMessage); ok {
+			if msg, ok := m.Message.(*tg.Message); ok {
+				return msg, nil
+			}
+		}
+	}
+	return nil, errors.New("sent message not found in updates")
+}
+
+func updateList(updates tg.UpdatesClass) []tg.UpdateClass {
+	switch u := updates.(type) {
+	case *tg.Updates:
+		return u.Updates
+	case *tg.UpdatesCombined:
+		return u.Updates
+	}
+	return nil
+}
+
+func (s *Store) deleteQuietly(m Member, msgID int) {
+	if err := deleteMessages(context.Background(), m, []int{msgID}); err != nil {
+		s.log.Warn("delete message", "account", m.Account.Name, "msg", msgID, "err", err)
+	}
+}
+
+// sources lists every account that can serve the blob: members of the
+// storage channel, and backups that hold a copy.
+func (s *Store) sources(ctx context.Context, r ref) []source {
+	out := make([]source, 0, len(s.readers)+len(s.backups))
+	for _, m := range s.readers {
+		out = append(out, source{member: m, msg: r.MsgID})
+	}
+	if len(s.backups) == 0 {
+		return out
+	}
+	replicas, err := s.meta.Replicas(ctx, r.MsgID)
+	if err != nil {
+		s.log.Warn("look up replicas", "msg", r.MsgID, "err", err)
+		return out
+	}
+	for _, b := range s.backups {
+		if id, ok := replicas[b.Name]; ok {
+			out = append(out, source{member: b.Replica, msg: id})
+		}
+	}
+	return out
+}
+
+func (s *Store) key(src source) locKey {
+	return locKey{account: src.member.Account.Name, channel: src.member.Channel.ID, msg: src.msg}
+}
+
+func (s *Store) remember(src source, loc *tg.InputDocumentFileLocation) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.locs) >= maxLocCache {
+		clear(s.locs)
+	}
+	s.locs[s.key(src)] = loc
+}
+
+// location finds the document of src as its account sees it.
+func (s *Store) location(ctx context.Context, src source, r ref) (*tg.InputDocumentFileLocation, error) {
+	s.mu.Lock()
+	loc, ok := s.locs[s.key(src)]
+	s.mu.Unlock()
+	if ok {
+		return loc, nil
+	}
+	if src.member.Account == s.primary.Account && src.msg == r.MsgID && r.DocID != 0 {
+		loc = &tg.InputDocumentFileLocation{ID: r.DocID, AccessHash: r.AccessHash, FileReference: r.FileRef}
+	} else {
+		msg, err := getMessage(ctx, src.member.Account.API, src.member.Channel, src.msg)
+		if err != nil {
+			return nil, err
+		}
+		doc, err := messageDocument(msg)
+		if err != nil {
+			return nil, err
+		}
+		loc = &tg.InputDocumentFileLocation{ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference}
+	}
+	s.remember(src, loc)
+	return loc, nil
+}
+
+// refresher fetches the message again on an expired file reference.
+func (s *Store) refresher(src source, loc *tg.InputDocumentFileLocation) func(context.Context) (tg.InputFileLocationClass, error) {
+	base := fileref.Message(src.member.Account.API, src.member.Channel.peer(), src.msg, loc)
+	return func(ctx context.Context) (tg.InputFileLocationClass, error) {
+		fresh, err := base(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if d, ok := fresh.(*tg.InputDocumentFileLocation); ok {
+			s.remember(src, d)
+		}
+		return fresh, nil
+	}
+}
+
+type window struct {
+	data []byte
+	err  error
+}
+
+// ReadRange streams [offset, offset+length) of a blob. Its 4 MiB windows are
+// fetched concurrently, each from the next account in turn, and written to w
+// in order as they arrive: nothing is staged on disk.
+func (s *Store) ReadRange(ctx context.Context, rawRef string, blobSize, offset, length int64, w io.Writer) error {
+	var r ref
+	if err := json.Unmarshal([]byte(rawRef), &r); err != nil {
+		return fmt.Errorf("bad telegram blob ref: %w", err)
+	}
+	srcs := s.sources(ctx, r)
+	return streamWindows(ctx, offset, length, s.opts.DownloadWindows, w, func(ctx context.Context, turn int, ws, n int64) ([]byte, error) {
+		return s.fetchWindow(ctx, srcs, turn, r, blobSize, ws, n)
+	})
+}
+
+type fetchFunc func(ctx context.Context, turn int, offset, n int64) ([]byte, error)
+
+// streamWindows splits a range into part-aligned windows, keeps up to
+// inFlight of them downloading and writes them to w in order.
+func streamWindows(ctx context.Context, offset, length int64, inFlight int, w io.Writer, fetch fetchFunc) error {
+	if length <= 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	start := offset - offset%partAlign
+	end := offset + length
+	pending := make(chan chan window, max(inFlight-1, 0))
+	go func() {
+		defer close(pending)
+		turn := 0
+		for ws := start; ws < end; ws += windowSize {
+			result := make(chan window, 1)
+			select {
+			case pending <- result:
+			case <-ctx.Done():
+				return
+			}
+			go func(turn int, ws, n int64) {
+				data, err := fetch(ctx, turn, ws, n)
+				result <- window{data, err}
+			}(turn, ws, min(windowSize, end-ws))
+			turn++
+		}
+	}()
+
+	skip := offset - start
+	for result := range pending {
+		var win window
+		select {
+		case win = <-result:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		if win.err != nil {
+			return win.err
+		}
+		if _, err := w.Write(win.data[skip:]); err != nil {
+			return err
+		}
+		skip = 0
+	}
+	return ctx.Err()
+}
+
+// fetchWindow tries the sources starting from the window's turn, moving on
+// when one fails.
+func (s *Store) fetchWindow(ctx context.Context, srcs []source, turn int, r ref, blobSize, offset, n int64) ([]byte, error) {
+	var errs []error
+	for _, i := range sourceOrder(len(srcs), turn) {
+		src := srcs[i]
+		data, err := s.fetchFrom(ctx, src, r, blobSize, offset, n)
+		if err == nil {
+			return data, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		s.log.Warn("window download failed, trying next account", "account", src.member.Account.Name, "msg", src.msg, "offset", offset, "err", err)
+		errs = append(errs, err)
+	}
+	return nil, errors.Join(errs...)
+}
+
+// sourceOrder is the order sources are tried for a window: its own turn
+// first, so consecutive windows go to different accounts.
+func sourceOrder(n, turn int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = (turn + i) % n
+	}
+	return out
+}
+
+var errWindowFull = errors.New("window full")
+
+// limitBuffer collects up to n bytes and then stops the download.
+type limitBuffer struct {
+	buf bytes.Buffer
+	n   int64
+}
+
+func (l *limitBuffer) Write(p []byte) (int, error) {
+	room := l.n - int64(l.buf.Len())
+	if int64(len(p)) >= room {
+		l.buf.Write(p[:room])
+		return int(room), errWindowFull
+	}
+	return l.buf.Write(p)
+}
+
+func (s *Store) fetchFrom(ctx context.Context, src source, r ref, blobSize, offset, n int64) ([]byte, error) {
+	loc, err := s.location(ctx, src, r)
+	if err != nil {
+		return nil, err
+	}
+	lb := &limitBuffer{n: n}
+	lb.buf.Grow(int(n))
+	_, err = src.member.Account.Client.Download(loc).
+		WithSize(blobSize).
+		WithOffset(offset).
+		WithRefresh(s.refresher(src, loc)).
+		Stream(ctx, lb)
+	if err != nil && !errors.Is(err, errWindowFull) {
+		return nil, fmt.Errorf("download msg %d at %d via %s: %w", src.msg, offset, src.member.Account.Name, err)
+	}
+	if int64(lb.buf.Len()) != n {
+		return nil, fmt.Errorf("download msg %d at %d via %s: got %d bytes, want %d", src.msg, offset, src.member.Account.Name, lb.buf.Len(), n)
+	}
+	return lb.buf.Bytes(), nil
+}
+
+// Delete removes blob messages and every backup copy of them.
+func (s *Store) Delete(ctx context.Context, refs []string) error {
+	ids := make([]int, 0, len(refs))
+	for _, raw := range refs {
+		var r ref
+		if err := json.Unmarshal([]byte(raw), &r); err != nil {
+			return fmt.Errorf("bad telegram blob ref: %w", err)
+		}
+		ids = append(ids, r.MsgID)
+	}
+	for _, b := range s.backups {
+		var copies []int
+		for _, id := range ids {
+			replicas, err := s.meta.Replicas(ctx, id)
+			if err != nil {
+				return err
+			}
+			if m, ok := replicas[b.Name]; ok {
+				copies = append(copies, m)
+			}
+		}
+		if err := deleteMessages(ctx, b.Replica, copies); err != nil {
+			return fmt.Errorf("backup %s: %w", b.Name, err)
+		}
+		if err := s.meta.DeleteReplicas(ctx, b.Name, copies); err != nil {
+			return err
+		}
+	}
+	return deleteMessages(ctx, s.primary, ids)
+}
+
+func deleteMessages(ctx context.Context, m Member, ids []int) error {
+	for len(ids) > 0 {
+		batch := ids[:min(len(ids), 100)]
+		ids = ids[len(batch):]
+		if _, err := m.Account.API.ChannelsDeleteMessages(ctx, &tg.ChannelsDeleteMessagesRequest{Channel: m.Channel.input(), ID: batch}); err != nil {
+			return fmt.Errorf("delete messages: %w", err)
+		}
+	}
+	return nil
+}

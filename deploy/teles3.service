@@ -1,0 +1,25 @@
+# Install: useradd --system --home /var/lib/teles3 teles3
+#          install -d -o teles3 -m 700 /var/lib/teles3
+#          sudo -u teles3 sh -c 'set -a; . /etc/teles3/teles3.env; teles3 login main'
+[Unit]
+Description=TeleS3 - S3 gateway over Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=teles3
+EnvironmentFile=/etc/teles3/teles3.env
+ExecStart=/usr/local/bin/teles3 serve
+Restart=on-failure
+RestartSec=10
+# Allow the final metadata backup to finish on stop.
+TimeoutStopSec=6min
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/teles3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,186 @@
+# TeleS3 — Telegram ustidagi S3 server
+
+TeleS3 Amazon S3 API'sini taqdim etadigan Linux server. Fayllar o'zingizning
+Telegram akkauntingizdagi **yopiq kanalda** saqlanadi. Har qanday S3 klienti
+(AWS SDK, boto3, MinIO `mc`, rclone) unga oddiy S3 kabi ulanadi.
+
+## Qanday ishlaydi
+
+```
+S3 klient ──HTTP──► teles3 serve ──MTProto──► Telegram
+                       │                       ├─ "TeleS3 Storage" kanali (asosiy akkaunt)
+                       │                       ├─ yordamchi akkauntlar (yuklab olishni tezlatadi)
+                       │                       └─ "TeleS3 Backup" kanallari (zaxira akkauntlar)
+                       └─ meta.db (SQLite): bucket/kalit → Telegram xabarlari
+```
+
+- Har bir obyekt bo'laklarga (sukut bo'yicha 512 MB) bo'linib, kanalga hujjat sifatida yuklanadi.
+- **Hech narsa serverga to'liq yuklab olinmaydi.** GET so'rovi kelganda kerakli bayt oralig'i
+  Telegram'dan 4 MB'lik oynalar bilan olinadi va darhol klientga uzatiladi. Video pleyer
+  istalgan joyga sakray oladi (HTTP Range). Bir nechta bo'lakdan iborat katta fayllar ham
+  birlashtirishni kutmasdan ketma-ket oqim bilan beriladi.
+- Oynalar akkauntlar o'rtasida navbat bilan taqsimlanadi: 3 ta akkaunt bo'lsa, faylning
+  turli qismlari 3 ta akkauntdan parallel olinadi. Bitta akkaunt xato bersa, o'sha oyna
+  keyingi akkauntdan olinadi.
+- Yuklash ham oqim bilan: so'rov tanasi diskka yozilmasdan Telegram'ga uzatiladi. MD5/SHA256
+  va imzolar yo'l-yo'lakay tekshiriladi.
+- Metadata bazasi (`meta.db`) har 10 daqiqada (o'zgarish bo'lsa) Telegram kanallariga
+  zaxiralanadi va pin qilinadi.
+
+## O'rnatish
+
+Go 1.24+ kerak:
+
+```bash
+git clone <repo> teles3 && cd teles3
+go build -o teles3 ./cmd/teles3
+sudo install -m 755 teles3 /usr/local/bin/
+```
+
+## 1. Telegram API kaliti
+
+<https://my.telegram.org> → *API development tools* → `api_id` va `api_hash` oling.
+
+## 2. Sozlamalar
+
+Barcha sozlamalar muhit o'zgaruvchilari orqali beriladi. Namuna fayl: [`deploy/teles3.env.example`](deploy/teles3.env.example).
+
+| O'zgaruvchi | Sukut | Ma'nosi |
+|---|---|---|
+| `TELES3_API_ID`, `TELES3_API_HASH` | — | my.telegram.org kaliti (majburiy) |
+| `TELES3_ACCESS_KEY`, `TELES3_SECRET_KEY` | — | S3 kirish kalitlari (majburiy, secret ≥ 16 belgi) |
+| `TELES3_LISTEN` | `127.0.0.1:9000` | Tinglash manzili |
+| `TELES3_DATA_DIR` | `~/.local/share/teles3` | Sessiyalar va `meta.db` |
+| `TELES3_REGION` | `us-east-1` | S3 region nomi |
+| `TELES3_PRIMARY_ACCOUNT` | `main` | Kanal egasi, yuklashni bajaradi |
+| `TELES3_HELPER_ACCOUNTS` | — | Vergul bilan: yuklab olishga yordam beruvchi akkauntlar |
+| `TELES3_BACKUP_ACCOUNTS` | — | Vergul bilan: har bir faylning nusxasini saqlovchi akkauntlar |
+| `TELES3_CHANNEL_TITLE` | `TeleS3 Storage` | Asosiy kanal nomi |
+| `TELES3_BACKUP_CHANNEL_TITLE` | `TeleS3 Backup` | Zaxira kanallari nomi |
+| `TELES3_CHUNK_SIZE_MB` | `512` | Bitta Telegram hujjatining eng katta hajmi (1–2000) |
+| `TELES3_DOWNLOAD_WINDOWS` | akkauntlar × 4 (≤ 16) | Bitta o'qishda parallel 4 MB oynalar soni |
+| `TELES3_MAX_UPLOADS` | `4` | Bir vaqtda Telegram'ga yuklanadigan bo'laklar |
+| `TELES3_UPLOAD_THREADS` | kutubxona sukuti | Bitta yuklashdagi parallel qismlar |
+| `TELES3_BACKUP_INTERVAL` | `10m` | Metadata zaxirasi oralig'i (`0` — o'chirish) |
+| `TELES3_PUBLIC_URL` | `http://LISTEN` | `presign` havolalari uchun tashqi manzil |
+| `TELES3_DOMAIN` | — | Virtual-host uslubi uchun domen (`bucket.DOMAIN`) |
+| `TELES3_CORS_ORIGINS` | — | Brauzer ilovalari uchun ruxsat etilgan originlar (`*` — hammasi) |
+| `TELES3_TLS_CERT`, `TELES3_TLS_KEY` | — | HTTPS uchun sertifikat (ixtiyoriy) |
+| `TELES3_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
+| `TELES3_BACKEND` | `telegram` | `disk` — Telegram'siz lokal sinov rejimi |
+
+## 3. Akkauntlarga kirish
+
+Har bir akkaunt uchun bir marta (kod Telegram'ga keladi):
+
+```bash
+set -a; . /etc/teles3/teles3.env; set +a
+teles3 login main        # asosiy akkaunt
+teles3 login helper1     # yordamchi (ixtiyoriy)
+teles3 login backup1     # zaxira (ixtiyoriy)
+```
+
+Sessiyalar `DATA_DIR/accounts/<nom>/session.json` da saqlanadi (`0600`). Bu fayllar
+akkauntga to'liq kirish beradi: ularni hech kimga bermang.
+
+## 4. Ishga tushirish
+
+```bash
+teles3 serve
+```
+
+Birinchi ishga tushishda:
+- asosiy akkauntda `TeleS3 Storage` yopiq kanali yaratiladi;
+- yordamchi va zaxira akkauntlar taklif havolasi orqali shu kanalga avtomatik qo'shiladi;
+- har bir zaxira akkauntda o'zining `TeleS3 Backup` kanali yaratiladi.
+
+systemd bilan: [`deploy/teles3.service`](deploy/teles3.service).
+
+## 5. Ulanish
+
+Endpoint: `http://SERVER:9000`, path-style manzil, region `us-east-1`.
+
+Python (boto3):
+
+```python
+import boto3
+from botocore.config import Config
+s3 = boto3.client("s3", endpoint_url="http://127.0.0.1:9000",
+                  aws_access_key_id="...", aws_secret_access_key="...",
+                  region_name="us-east-1",
+                  config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
+s3.create_bucket(Bucket="videos")
+s3.upload_file("film.mp4", "videos", "kino/film.mp4")
+url = s3.generate_presigned_url("get_object", Params={"Bucket": "videos", "Key": "kino/film.mp4"}, ExpiresIn=3600)
+```
+
+Node.js (AWS SDK v3): `new S3Client({ endpoint: "http://127.0.0.1:9000", region: "us-east-1", forcePathStyle: true, credentials: {...} })`.
+
+MinIO klienti: `mc alias set t3 http://127.0.0.1:9000 ACCESS SECRET`.
+
+### Video havolasi
+
+```bash
+teles3 presign -expires 2h videos/kino/film.mp4
+```
+
+Havola ochilmaguncha Telegram'dan hech narsa olinmaydi. Pleyer havolani ochganda, faqat
+so'ralgan qism Telegram'dan olinadi va oqim bilan uzatiladi.
+
+## Zaxira va tiklash
+
+- **Fayllar:** har bir zaxira akkaunt yangi bloblarni o'z kanaliga **forward** qiladi
+  (Telegram ichida nusxa, qayta yuklash yo'q). Fayl o'chirilsa, nusxalari ham o'chiriladi.
+  Zaxira nusxalar o'qishda ham qatnashadi.
+- **Metadata:** `meta.db` nusxasi asosiy va barcha zaxira kanallarida pin qilib saqlanadi.
+
+| Vaziyat | Nima qilinadi |
+|---|---|
+| Server diski yo'qoldi | `teles3 login main` → `teles3 restore` → `teles3 serve` |
+| Asosiy akkaunt bloklandi | `teles3 login backup1` → `teles3 restore -from backup1` (yoki mavjud bazada) → `teles3 promote backup1` → `TELES3_PRIMARY_ACCOUNT=backup1` qilib, uni `TELES3_BACKUP_ACCOUNTS` dan olib tashlang → `teles3 serve` |
+
+`promote` zaxira kanalini yangi asosiy kanalga aylantiradi. Boshqa zaxira akkauntlar
+yangi kanalga keyingi ishga tushishda avtomatik qo'shiladi.
+
+## Qo'llanadigan S3 amallari
+
+- **Bucket:** Create, Delete, Head, List, GetBucketLocation, GetBucketVersioning (o'chiq),
+  GetBucketAcl. CORS, policy, lifecycle, encryption, website, tagging va boshqalar uchun
+  GET so'rovi "sozlanmagan" deb javob beradi.
+- **Obyekt:** Put, Get (Range, `partNumber`, `If-*` shartlari, `response-*` almashtirishlar),
+  Head, Delete, DeleteObjects, Copy (qayta yuklamasdan), Get/Put/Delete tagging, GetObjectAcl,
+  shartli yozish (`If-None-Match: *`).
+- **Ro'yxat:** ListObjects v1/v2 (prefix, delimiter, sahifalash, `encoding-type=url`),
+  ListObjectVersions (har bir obyekt bitta `null` versiya).
+- **Multipart:** Create, UploadPart, UploadPartCopy, Complete, Abort, ListParts, ListMultipartUploads.
+- **Autentifikatsiya:** SigV4 (header, presigned URL, `aws-chunked` signed/unsigned, trailer
+  checksum'lar), SigV2 (header va presigned). Checksum'lar: CRC32, CRC32C, CRC64NVME, SHA1, SHA256.
+
+**Qo'llanmaydi:** versioning, Object Lock, bucket policy va boshqa foydalanuvchilarga ACL
+(server bitta kalit juftligi bilan ishlaydi), lifecycle, replication, SSE-KMS/SSE-C, S3 Select.
+Bunday so'rovlarga `NotImplemented` qaytadi.
+
+## Cheklovlar va xavfsizlik
+
+- Bitta PUT yoki bitta part ≤ 5 GB (S3 bilan bir xil), obyekt ≤ 5 TB.
+- Telegram'dagi ma'lumotlar **shifrlanmagan**. Kanal yopiq, lekin maxfiy fayllarni klient
+  tomonida shifrlang.
+- Telegram'ni katta fayl ombori sifatida ishlatish akkauntning cheklanishiga olib kelishi
+  mumkin. Asosiy shaxsiy akkauntingizni emas, alohida akkauntlarni ishlating.
+- Tezlik Telegram limitlari va akkauntlar soniga bog'liq: Premium bo'lmagan akkauntlarda
+  yuklab olish tezligi cheklangan.
+- Server sukut bo'yicha faqat `127.0.0.1` da tinglaydi. Internetga chiqarsangiz, HTTPS
+  (`TELES3_TLS_*` yoki nginx/Caddy) va kuchli secret key ishlating.
+- Kanallardagi xabarlarni qo'lda o'chirmang yoki tahrirlamang.
+
+## Sinov rejimi (Telegram'siz)
+
+```bash
+TELES3_BACKEND=disk TELES3_ACCESS_KEY=test TELES3_SECRET_KEY=testsecret123456 teles3 serve
+```
+
+## Testlar
+
+```bash
+go test ./...
+```

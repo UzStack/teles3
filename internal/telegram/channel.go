@@ -1,0 +1,203 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/gotd/td/telegram/query"
+	"github.com/gotd/td/telegram/query/dialogs"
+	"github.com/gotd/td/tg"
+)
+
+const channelAbout = "TeleS3 storage. Do not post or delete messages here: they hold the data of the S3 gateway."
+
+// Channel is a channel as one account sees it: access hashes differ per account.
+type Channel struct {
+	ID         int64 `json:"id"`
+	AccessHash int64 `json:"access_hash"`
+}
+
+func (c Channel) input() *tg.InputChannel {
+	return &tg.InputChannel{ChannelID: c.ID, AccessHash: c.AccessHash}
+}
+
+func (c Channel) peer() *tg.InputPeerChannel {
+	return &tg.InputPeerChannel{ChannelID: c.ID, AccessHash: c.AccessHash}
+}
+
+var errFound = errors.New("found")
+
+// FindChannel looks for a broadcast channel the account created with this title.
+func FindChannel(ctx context.Context, api *tg.Client, title string) (Channel, bool, error) {
+	var found Channel
+	for _, folder := range []int{0, 1} { // main list and archive
+		err := query.GetDialogs(api).FolderID(folder).BatchSize(100).ForEach(ctx, func(ctx context.Context, e dialogs.Elem) error {
+			p, ok := e.Peer.(*tg.InputPeerChannel)
+			if !ok {
+				return nil
+			}
+			ch, ok := e.Entities.Channel(p.ChannelID)
+			if ok && ch.Title == title && ch.Creator && ch.Broadcast {
+				found = Channel{ID: ch.ID, AccessHash: ch.AccessHash}
+				return errFound
+			}
+			return nil
+		})
+		if errors.Is(err, errFound) {
+			return found, true, nil
+		}
+		if err != nil {
+			return Channel{}, false, fmt.Errorf("list dialogs: %w", err)
+		}
+	}
+	return Channel{}, false, nil
+}
+
+func channelFrom(updates tg.UpdatesClass) (Channel, error) {
+	var chats []tg.ChatClass
+	switch u := updates.(type) {
+	case *tg.Updates:
+		chats = u.Chats
+	case *tg.UpdatesCombined:
+		chats = u.Chats
+	}
+	for _, c := range chats {
+		if ch, ok := c.(*tg.Channel); ok {
+			return Channel{ID: ch.ID, AccessHash: ch.AccessHash}, nil
+		}
+	}
+	return Channel{}, errors.New("channel not found in response")
+}
+
+func CreateChannel(ctx context.Context, api *tg.Client, title string) (Channel, error) {
+	res, err := api.ChannelsCreateChannel(ctx, &tg.ChannelsCreateChannelRequest{Broadcast: true, Title: title, About: channelAbout})
+	if err != nil {
+		return Channel{}, fmt.Errorf("create channel: %w", err)
+	}
+	return channelFrom(res)
+}
+
+// CheckChannel confirms the account can still reach the channel.
+func CheckChannel(ctx context.Context, api *tg.Client, c Channel) error {
+	res, err := api.ChannelsGetChannels(ctx, []tg.InputChannelClass{c.input()})
+	if err != nil {
+		return fmt.Errorf("channel %d is not reachable: %w", c.ID, err)
+	}
+	for _, chat := range res.GetChats() {
+		if ch, ok := chat.(*tg.Channel); ok && ch.ID == c.ID && !ch.Left {
+			return nil
+		}
+	}
+	return fmt.Errorf("channel %d was deleted or left", c.ID)
+}
+
+// InviteLink returns a link other accounts use to join the channel.
+func InviteLink(ctx context.Context, api *tg.Client, c Channel) (string, error) {
+	res, err := api.MessagesExportChatInvite(ctx, &tg.MessagesExportChatInviteRequest{Peer: c.peer(), Title: "teles3 accounts"})
+	if err != nil {
+		return "", fmt.Errorf("export invite: %w", err)
+	}
+	inv, ok := res.(*tg.ChatInviteExported)
+	if !ok {
+		return "", fmt.Errorf("unexpected invite %T", res)
+	}
+	return inv.Link, nil
+}
+
+func inviteHash(link string) string {
+	for _, sep := range []string{"/+", "joinchat/"} {
+		if i := strings.LastIndex(link, sep); i >= 0 {
+			return link[i+len(sep):]
+		}
+	}
+	return link
+}
+
+// JoinByInvite makes the account a member of the invited channel and returns
+// the channel as that account sees it.
+func JoinByInvite(ctx context.Context, api *tg.Client, link string) (Channel, error) {
+	hash := inviteHash(link)
+	check, err := api.MessagesCheckChatInvite(ctx, hash)
+	if err != nil {
+		return Channel{}, fmt.Errorf("check invite: %w", err)
+	}
+	if already, ok := check.(*tg.ChatInviteAlready); ok {
+		if ch, ok := already.Chat.(*tg.Channel); ok {
+			return Channel{ID: ch.ID, AccessHash: ch.AccessHash}, nil
+		}
+	}
+	res, err := api.MessagesImportChatInvite(ctx, hash)
+	if err != nil {
+		return Channel{}, fmt.Errorf("join channel: %w", err)
+	}
+	ok, isOK := res.(*tg.MessagesChatInviteJoinResultOk)
+	if !isOK {
+		return Channel{}, fmt.Errorf("unexpected join result %T", res)
+	}
+	return channelFrom(ok.Updates)
+}
+
+// DownloadBackup saves the pinned metadata snapshot of a channel to path.
+func DownloadBackup(ctx context.Context, acc *Account, c Channel, path string) (time.Time, error) {
+	full, err := acc.API.ChannelsGetFullChannel(ctx, c.input())
+	if err != nil {
+		return time.Time{}, fmt.Errorf("get channel: %w", err)
+	}
+	cf, ok := full.FullChat.(*tg.ChannelFull)
+	if !ok || cf.PinnedMsgID == 0 {
+		return time.Time{}, errors.New("the channel has no pinned metadata backup")
+	}
+	msg, err := getMessage(ctx, acc.API, c, cf.PinnedMsgID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	doc, err := messageDocument(msg)
+	if err != nil {
+		return time.Time{}, err
+	}
+	tmp := path + ".part"
+	loc := &tg.InputDocumentFileLocation{ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference}
+	if _, err := acc.Client.Download(loc).WithSize(doc.Size).ToPath(ctx, tmp); err != nil {
+		os.Remove(tmp)
+		return time.Time{}, fmt.Errorf("download backup: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(int64(msg.Date), 0), nil
+}
+
+func getMessage(ctx context.Context, api *tg.Client, c Channel, id int) (*tg.Message, error) {
+	res, err := api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
+		Channel: c.input(), ID: []tg.InputMessageClass{&tg.InputMessageID{ID: id}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("get message %d: %w", id, err)
+	}
+	modified, ok := res.AsModified()
+	if !ok {
+		return nil, fmt.Errorf("unexpected result %T", res)
+	}
+	for _, m := range modified.GetMessages() {
+		if msg, ok := m.(*tg.Message); ok && msg.ID == id {
+			return msg, nil
+		}
+	}
+	return nil, fmt.Errorf("message %d not found", id)
+}
+
+func messageDocument(msg *tg.Message) (*tg.Document, error) {
+	media, ok := msg.Media.(*tg.MessageMediaDocument)
+	if !ok {
+		return nil, fmt.Errorf("message %d has no document", msg.ID)
+	}
+	doc, ok := media.Document.(*tg.Document)
+	if !ok {
+		return nil, fmt.Errorf("message %d document is empty", msg.ID)
+	}
+	return doc, nil
+}
