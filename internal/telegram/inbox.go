@@ -24,7 +24,7 @@ import (
 
 const (
 	inboxPoll    = 5 * time.Second
-	inboxPtsKey  = "inbox_pts"
+	InboxPtsKey  = "inbox_pts" // the inbox position in the storage channel
 	inboxBatch   = 100
 	captionMeta  = "x-amz-meta-caption"
 	messageMeta  = "x-amz-meta-telegram-message"
@@ -81,7 +81,7 @@ func (s *Store) inboxOnce(ctx context.Context, opts InboxOptions) error {
 		})
 		if tgerr.Is(err, "PERSISTENT_TIMESTAMP_INVALID") {
 			s.log.Warn("channel inbox position is invalid, starting from now")
-			return s.meta.DeleteSetting(ctx, inboxPtsKey)
+			return s.meta.DeleteSetting(ctx, InboxPtsKey)
 		}
 		if err != nil {
 			return fmt.Errorf("channel difference: %w", err)
@@ -109,7 +109,7 @@ func (s *Store) inboxOnce(ctx context.Context, opts InboxOptions) error {
 		default:
 			return fmt.Errorf("unexpected difference %T", diff)
 		}
-		if err := s.meta.SetSetting(ctx, inboxPtsKey, strconv.Itoa(pts)); err != nil {
+		if err := s.meta.SetSetting(ctx, InboxPtsKey, strconv.Itoa(pts)); err != nil {
 			return err
 		}
 		if final {
@@ -121,7 +121,7 @@ func (s *Store) inboxOnce(ctx context.Context, opts InboxOptions) error {
 // inboxPts is the saved channel position. The first run starts from now:
 // earlier messages are the gateway's own blobs and backups.
 func (s *Store) inboxPts(ctx context.Context) (int, error) {
-	v, err := s.meta.Setting(ctx, inboxPtsKey)
+	v, err := s.meta.Setting(ctx, InboxPtsKey)
 	if err == nil {
 		return strconv.Atoi(v)
 	}
@@ -136,7 +136,7 @@ func (s *Store) inboxPts(ctx context.Context) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("unexpected full chat %T", full.FullChat)
 	}
-	return ch.Pts, s.meta.SetSetting(ctx, inboxPtsKey, strconv.Itoa(ch.Pts))
+	return ch.Pts, s.meta.SetSetting(ctx, InboxPtsKey, strconv.Itoa(ch.Pts))
 }
 
 func (s *Store) applyInbox(ctx context.Context, opts InboxOptions, msgs []tg.MessageClass, updates []tg.UpdateClass) error {

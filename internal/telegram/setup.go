@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"teles3/internal/meta"
 )
@@ -102,15 +103,6 @@ func Setup(ctx context.Context, accounts map[string]*Account, roles Roles, m *me
 		}
 		helpers = append(helpers, h)
 	}
-	if len(helpers) > 0 {
-		ids := make([]int64, len(helpers))
-		for i, h := range helpers {
-			ids[i] = h.Account.User.ID
-		}
-		if err := GrantPosting(ctx, primaryAcc.API, storage, ids); err != nil {
-			return nil, err
-		}
-	}
 	// Every account keeps its own copy of every file, so losing the storage
 	// channel or any one account loses nothing. Backup accounts do only that.
 	var backups []Backup
@@ -130,12 +122,25 @@ func Setup(ctx context.Context, accounts map[string]*Account, roles Roles, m *me
 			return nil, err
 		}
 	}
+	posters := slices.Clone(helpers)
 	for _, name := range roles.Backups {
 		src, err := join(name)
 		if err != nil {
 			return nil, err
 		}
 		if err := replicate(name, src); err != nil {
+			return nil, err
+		}
+		posters = append(posters, src)
+	}
+	// Helpers upload; every account may also post files and commands by hand,
+	// which matters when a person's own account is a backup.
+	if len(posters) > 0 {
+		ids := make([]int64, len(posters))
+		for i, p := range posters {
+			ids[i] = p.Account.User.ID
+		}
+		if err := GrantPosting(ctx, primaryAcc.API, storage, ids); err != nil {
 			return nil, err
 		}
 	}
@@ -149,7 +154,11 @@ func storageChannel(ctx context.Context, acc *Account, title string, m *meta.Sto
 		return ch, err
 	}
 	if ok {
-		return ch, CheckChannel(ctx, acc.API, ch)
+		if err := CheckChannel(ctx, acc.API, ch); err != nil {
+			return ch, err
+		}
+		// After promote the storage channel is a former backup channel.
+		return ch, SetTitle(ctx, acc.API, ch, title)
 	}
 	if _, found, err := FindChannel(ctx, acc.API, title); err != nil {
 		return ch, err

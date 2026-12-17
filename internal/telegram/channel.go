@@ -243,8 +243,8 @@ func messageDocument(msg *tg.Message) (*tg.Document, error) {
 	return doc, nil
 }
 
-// GrantPosting makes the members admins of the channel allowed to post, so
-// they can upload blobs into it. Members that already may post are left alone.
+// GrantPosting makes the members admins of the channel allowed to post, edit
+// and delete, so they can upload blobs and manage files by hand. Members that already may post are left alone.
 func GrantPosting(ctx context.Context, owner *tg.Client, c Channel, userIDs []int64) error {
 	want := map[int64]bool{}
 	for _, id := range userIDs {
@@ -261,7 +261,7 @@ func GrantPosting(ctx context.Context, owner *tg.Client, c Channel, userIDs []in
 		return fmt.Errorf("unexpected member list %T", res)
 	}
 	for _, p := range list.Participants {
-		if a, ok := p.(*tg.ChannelParticipantAdmin); ok && a.AdminRights.PostMessages {
+		if a, ok := p.(*tg.ChannelParticipantAdmin); ok && a.AdminRights.PostMessages && a.AdminRights.DeleteMessages {
 			delete(want, a.UserID)
 		}
 	}
@@ -273,7 +273,7 @@ func GrantPosting(ctx context.Context, owner *tg.Client, c Channel, userIDs []in
 		if _, err := owner.ChannelsEditAdmin(ctx, &tg.ChannelsEditAdminRequest{
 			Channel:     c.input(),
 			UserID:      user.AsInput(),
-			AdminRights: tg.ChatAdminRights{PostMessages: true},
+			AdminRights: tg.ChatAdminRights{PostMessages: true, EditMessages: true, DeleteMessages: true},
 		}); err != nil {
 			return fmt.Errorf("let user %d post: %w", user.ID, err)
 		}
@@ -351,4 +351,16 @@ func isContact(ctx context.Context, api *tg.Client, userID int64) (bool, error) 
 		}
 	}
 	return false, nil
+}
+
+// SetTitle renames the channel unless it already has the title.
+func SetTitle(ctx context.Context, api *tg.Client, c Channel, title string) error {
+	_, err := api.ChannelsEditTitle(ctx, &tg.ChannelsEditTitleRequest{Channel: c.input(), Title: title})
+	if tg.IsChatNotModified(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("rename channel: %w", err)
+	}
+	return nil
 }

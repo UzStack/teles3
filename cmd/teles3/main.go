@@ -255,6 +255,10 @@ func runPromote(ctx context.Context, cfg config, args []string) error {
 			return err
 		}
 	}
+	// The channel inbox follows the old channel's position.
+	if err := store.DeleteSetting(ctx, telegram.InboxPtsKey); err != nil {
+		return err
+	}
 	for _, key := range []string{"replica", "storage", "backup_msg"} {
 		if err := store.DeleteSetting(ctx, "acct:"+name+":"+key); err != nil {
 			return err
