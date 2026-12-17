@@ -159,6 +159,11 @@ func (c config) checkServe() error {
 	if c.SecretKey != "" && len(c.SecretKey) < 16 {
 		errs = append(errs, errors.New("TELES3_SECRET_KEY must be at least 16 characters"))
 	}
+	// Checked before anything is written: a failed first start must not leave
+	// an empty database behind, which would block `teles3 restore`.
+	if c.Backend == "telegram" && (c.APIID == 0 || c.APIHash == "") {
+		errs = append(errs, errors.New("TELES3_API_ID and TELES3_API_HASH are required (get them at https://my.telegram.org)"))
+	}
 	if strings.ContainsAny(c.AccessKey, "/ ") {
 		errs = append(errs, errors.New("TELES3_ACCESS_KEY must not contain '/' or spaces"))
 	}

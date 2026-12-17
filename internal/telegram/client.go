@@ -87,15 +87,20 @@ type Account struct {
 // cancelled; wait returns once all of them have stopped.
 func StartAccounts(ctx context.Context, cfg Config, names []string, log *slog.Logger) (accounts map[string]*Account, wait func(), err error) {
 	accounts = map[string]*Account{}
-	done := make(chan struct{}, len(names))
-	ready := make(chan error, len(names))
+	// Every client is built before any starts, so a config error leaves
+	// nothing running and callers can still defer wait.
 	for _, name := range names {
 		client, err := NewClient(cfg, name)
 		if err != nil {
-			return nil, nil, err
+			return nil, func() {}, err
 		}
-		acc := &Account{Name: name, Client: client, API: client.API()}
-		accounts[name] = acc
+		accounts[name] = &Account{Name: name, Client: client, API: client.API()}
+	}
+	done := make(chan struct{}, len(names))
+	ready := make(chan error, len(names))
+	for _, name := range names {
+		acc := accounts[name]
+		client := acc.Client
 		go func() {
 			defer func() { done <- struct{}{} }()
 			signalled := false
