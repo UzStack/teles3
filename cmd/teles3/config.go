@@ -40,6 +40,7 @@ type config struct {
 	BackupTitle     string
 	CORSOrigins     []string
 	InboxBucket     string
+	BackupReads     bool
 }
 
 func envList(name string) []string {
@@ -71,6 +72,15 @@ func envInt(name string, def int) (int, error) {
 	return n, nil
 }
 
+func envBool(name string) (bool, error) {
+	v := env(name, "false")
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s: %q is not true or false", name, v)
+	}
+	return b, nil
+}
+
 func defaultDataDir() string {
 	if v := os.Getenv("XDG_DATA_HOME"); v != "" {
 		return filepath.Join(v, "teles3")
@@ -82,7 +92,8 @@ func defaultDataDir() string {
 	return filepath.Join(home, ".local", "share", "teles3")
 }
 
-// loadConfig reads TELES3_* environment variables.
+// loadConfig reads TELES3_* settings from the environment and the settings
+// file (see configPath), the environment winning.
 func loadConfig() (config, error) {
 	var c config
 	var errs []error
@@ -91,6 +102,7 @@ func loadConfig() (config, error) {
 			errs = append(errs, err)
 		}
 	}
+	add(applyConfigFile(configPath()))
 	var err error
 	c.APIID, err = envInt("TELES3_API_ID", 0)
 	add(err)
@@ -111,6 +123,8 @@ func loadConfig() (config, error) {
 	c.BackupAccounts = envList("TELES3_BACKUP_ACCOUNTS")
 	c.BackupTitle = env("TELES3_BACKUP_CHANNEL_TITLE", "TeleS3 Backup")
 	c.CORSOrigins = envList("TELES3_CORS_ORIGINS")
+	c.BackupReads, err = envBool("TELES3_BACKUP_READS")
+	add(err)
 	// Set but empty turns the channel inbox off.
 	c.InboxBucket = "inbox"
 	if v, ok := os.LookupEnv("TELES3_INBOX_BUCKET"); ok {

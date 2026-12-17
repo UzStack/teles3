@@ -9,9 +9,11 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
-	"text/tabwriter"
 	"time"
+
+	"charm.land/lipgloss/v2"
 
 	"teles3/internal/meta"
 	"teles3/internal/s3api"
@@ -41,7 +43,7 @@ var (
 		added:   "u ham fayl yuklaydi, o'qiydi va o'zining zaxira kanalini yuritadi",
 		fromEnv: func(c config) []string { return c.HelperAccounts }}
 	backupRole = accountRole{command: "backup", key: "backups", env: "TELES3_BACKUP_ACCOUNTS", label: "zaxira",
-		added:   "u faqat o'zining zaxira kanalida har bir faylning nusxasini saqlaydi",
+		added:   "u o'z kanalida har bir faylning nusxasini saqlaydi; yuklash va yuklab olishda qatnashmaydi (TELES3_BACKUP_READS=true yoqadi)",
 		fromEnv: func(c config) []string { return c.BackupAccounts }}
 )
 
@@ -109,6 +111,12 @@ func (r accountRole) run(ctx context.Context, cfg config, args []string) error {
 	switch args[0] {
 	case "ls", "list":
 		return r.list(ctx, cfg, store)
+	case "names": // for the setup panel's pickers
+		all, err := r.all(ctx, cfg, store)
+		for _, n := range all {
+			fmt.Println(n)
+		}
+		return err
 	case "add", "rm", "remove":
 	default:
 		return fmt.Errorf("usage: teles3 %s [ls | add <nom> | rm <nom>]", r.command)
@@ -174,16 +182,16 @@ func (r accountRole) list(ctx context.Context, cfg config, store *meta.Store) er
 		fmt.Printf("%s akkaunt yo'q. Qo'shish: teles3 %s add <nom>\n", strings.ToUpper(r.label[:1])+r.label[1:], r.command)
 		return nil
 	}
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "NOM\tQAYERDAN\tSESSIYA\tAKKAUNT")
+	t := newTable("Nom", "Qayerdan", "Sessiya", "Akkaunt")
 	for _, n := range all {
 		source := "buyruq"
 		if slices.Contains(r.fromEnv(cfg), n) {
 			source = "env"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", n, source, sessionState(cfg, n), accountInfo(ctx, store, n))
+		t.Row(n, source, sessionState(cfg, n), accountInfo(ctx, store, n))
 	}
-	return w.Flush()
+	_, err = lipgloss.Println(t.Render())
+	return err
 }
 
 func sessionState(cfg config, name string) string {
@@ -244,25 +252,47 @@ func runStatus(ctx context.Context, cfg config) error {
 		return err
 	}
 
-	fmt.Printf("Server:      %s\n", serverState(ctx, cfg))
-	fmt.Printf("Manzil:      %s\n", cfg.endpoint())
+	state, up := serverState(ctx, cfg)
+	stateText := styleGood.Render("● " + state)
+	if !up {
+		stateText = styleBad.Render("● " + state)
+	}
+	backupText := styleWarn.Render("hali yo'q")
 	if at, err := store.Setting(ctx, backupAtKey); err == nil {
 		if t, err := time.Parse(time.RFC3339, at); err == nil {
-			fmt.Printf("Zaxira:      %s (%s oldin)\n", t.Local().Format(time.DateTime), time.Since(t).Round(time.Minute))
+			backupText = fmt.Sprintf("%s (%s oldin)", t.Local().Format("02.01.2006 15:04"), time.Since(t).Round(time.Minute))
 		}
-	} else {
-		fmt.Println("Zaxira:      hali yo'q")
 	}
 	inbox := cfg.InboxBucket
 	if inbox == "" {
 		inbox = "o'chiq"
 	}
-	fmt.Printf("Inbox:       %s\n\n", inbox)
+	var objects, bytes int64
+	for _, b := range stats.Buckets {
+		objects += b.Objects
+		bytes += b.Bytes
+	}
+	lipgloss.Println(panel("TeleS3 holati",
+		[2]string{"Server", stateText},
+		[2]string{"Manzil", cfg.endpoint()},
+		[2]string{"Ombor", fmt.Sprintf("%d ta fayl, %s, %d ta Telegram xabari", objects, humanBytes(bytes), stats.Blobs)},
+		[2]string{"Metadata", backupText},
+		[2]string{"Inbox", inbox},
+	))
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "AKKAUNT\tVAZIFA\tSESSIYA\tZAXIRA KANALI\tKIM")
+	accounts := newTable("Akkaunt", "Vazifa", "Sessiya", "Zaxira kanali", "Kim")
 	row := func(name, role string) {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d/%d\t%s\n", name, role, sessionState(cfg, name), copies[name], stats.Blobs, accountInfo(ctx, store, name))
+		fill := fmt.Sprintf("%d/%d", copies[name], stats.Blobs)
+		if copies[name] >= int64(stats.Blobs) {
+			fill = styleGood.Render("✓ " + fill)
+		} else {
+			fill = styleWarn.Render("⏳ " + fill)
+		}
+		session := styleGood.Render("bor")
+		if sessionState(cfg, name) != "bor" {
+			session = styleBad.Render("yo'q")
+		}
+		accounts.Row(name, role, session, fill, accountInfo(ctx, store, name))
 	}
 	row(cfg.PrimaryAccount, "asosiy")
 	for _, n := range helpers {
@@ -271,36 +301,23 @@ func runStatus(ctx context.Context, cfg config) error {
 	for _, n := range backups {
 		row(n, "zaxira")
 	}
-	if err := w.Flush(); err != nil {
-		return err
-	}
+	lipgloss.Println(accounts.Render())
 
-	fmt.Println()
-	w = tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', tabwriter.AlignRight)
-	fmt.Fprintln(w, "BUCKET\tFAYLLAR\tHAJMI\tOCHIQ\t")
-	var objects, bytes int64
+	buckets := newTable("Bucket", "Fayllar", "Hajmi", "Ochiq")
 	for _, b := range stats.Buckets {
-		objects += b.Objects
-		bytes += b.Bytes
-		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t\n", b.Name, b.Objects, humanBytes(b.Bytes), publicSummary(b.Name, policies[b.Name]))
+		buckets.Row(b.Name, strconv.FormatInt(b.Objects, 10), humanBytes(b.Bytes), publicSummary(b.Name, policies[b.Name]))
 	}
-	fmt.Fprintf(w, "JAMI\t%d\t%s\t\t\n", objects, humanBytes(bytes))
-	if err := w.Flush(); err != nil {
-		return err
-	}
-	fmt.Printf("\nTelegram xabarlari: %d", stats.Blobs)
+	lipgloss.Println(buckets.Render())
+
 	if stats.Garbage > 0 {
-		fmt.Printf(", o'chirilishi kutilmoqda: %d", stats.Garbage)
+		warnLine("%d ta Telegram xabari o'chirilishi kutilmoqda", stats.Garbage)
 	}
-	fmt.Println()
 	if stats.Incomplete > 0 {
-		fmt.Printf("Chala yuklashlar: %d (tozalash: mc rm --incomplete --recursive --force <alias>/<bucket>)\n", stats.Incomplete)
+		warnLine("Chala yuklashlar: %d (tozalash: mc rm --incomplete --recursive --force <alias>/<bucket>)", stats.Incomplete)
 	}
 	return nil
 }
 
-// publicSummary names what a bucket policy opens: "-", "hammasi" or the
-// public prefixes.
 func publicSummary(bucket, raw string) string {
 	if raw == "" {
 		return "-"
@@ -311,8 +328,10 @@ func publicSummary(bucket, raw string) string {
 		return "?"
 	case slices.Contains(prefixes, ""):
 		return "hammasi"
+	case len(prefixes) == 1 && len(prefixes[0]) <= 30:
+		return prefixes[0]
 	}
-	return strings.Join(prefixes, ", ")
+	return fmt.Sprintf("%d ta joy", len(prefixes))
 }
 
 func runPublic(ctx context.Context, cfg config, args []string) error {
@@ -326,7 +345,9 @@ func runPublic(ctx context.Context, cfg config, args []string) error {
 	defer store.Close()
 	switch args[0] {
 	case "ls", "list":
-		return listPublic(ctx, cfg, store)
+		return listPublic(ctx, cfg, store, false)
+	case "names": // for the setup panel's pickers
+		return listPublic(ctx, cfg, store, true)
 	case "add", "rm", "remove":
 	default:
 		return errors.New("usage: teles3 public [ls | add bucket[/yo'l] | rm bucket[/yo'l]]")
@@ -388,13 +409,17 @@ func setPublic(ctx context.Context, store *meta.Store, bucket string, prefixes [
 	return nil
 }
 
-func listPublic(ctx context.Context, cfg config, store *meta.Store) error {
+// listPublic shows every public place with its link; names prints only
+// bucket/path lines.
+func listPublic(ctx context.Context, cfg config, store *meta.Store, names bool) error {
 	policies, err := store.BucketPolicies(ctx)
 	if err != nil {
 		return err
 	}
 	if len(policies) == 0 {
-		fmt.Println("Hech narsa ochiq emas. Ochish: teles3 public add bucket/papka/")
+		if !names {
+			fmt.Println("Hech narsa ochiq emas. Ochish: teles3 public add bucket/papka/")
+		}
 		return nil
 	}
 	buckets := make([]string, 0, len(policies))
@@ -402,17 +427,25 @@ func listPublic(ctx context.Context, cfg config, store *meta.Store) error {
 		buckets = append(buckets, b)
 	}
 	slices.Sort(buckets)
+	t := newTable("Ochiq joy", "Havola")
 	for _, b := range buckets {
 		prefixes, err := s3api.PublicPrefixes(b, policies[b])
 		if err != nil {
-			fmt.Printf("%s: qoida noto'g'ri (%v)\n", b, err)
+			t.Row(b, "qoida noto'g'ri: "+err.Error())
 			continue
 		}
 		for _, p := range prefixes {
-			fmt.Println(publicURL(cfg, b, p))
+			if names {
+				fmt.Println(b + "/" + p)
+				continue
+			}
+			t.Row(b+"/"+p, publicURL(cfg, b, p))
 		}
 	}
-	return nil
+	if !names {
+		_, err = lipgloss.Println(t.Render())
+	}
+	return err
 }
 
 func publicURL(cfg config, bucket, prefix string) string {
@@ -424,7 +457,8 @@ func publicURL(cfg config, bucket, prefix string) string {
 }
 
 // serverState tells whether something answers on the listen address.
-func serverState(ctx context.Context, cfg config) string {
+// serverState asks the local listener whether the server is up.
+func serverState(ctx context.Context, cfg config) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	scheme := "http"
@@ -433,14 +467,14 @@ func serverState(ctx context.Context, cfg config) string {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+cfg.Listen+"/", nil)
 	if err != nil {
-		return "noma'lum"
+		return "noma'lum", false
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "ishlamayapti (" + cfg.Listen + ")"
+		return "ishlamayapti (" + cfg.Listen + ")", false
 	}
 	resp.Body.Close()
-	return "ishlayapti (" + cfg.Listen + ")"
+	return "ishlayapti (" + cfg.Listen + ")", true
 }
 
 func humanBytes(n int64) string {

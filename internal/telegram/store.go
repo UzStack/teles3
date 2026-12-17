@@ -70,7 +70,10 @@ type StoreOptions struct {
 	UploadThreads   int // parts of one upload in flight; 0 keeps the library default
 	DownloadWindows int // windows of one read in flight, over all accounts
 	MaxUploads      int // uploads running at once per uploading account
-	Logger          *slog.Logger
+	// BackupReads lets backup accounts share every read. Off, their copies
+	// are only tried when the storage channel cannot serve a window.
+	BackupReads bool
+	Logger      *slog.Logger
 }
 
 // Store is a blob.Store over the storage channel: the primary and helper
@@ -271,27 +274,44 @@ func (s *Store) deleteQuietly(m Member, msgID int) {
 	}
 }
 
-// sources lists every account that can serve the blob: members of the
-// storage channel, and backups that hold a copy.
-func (s *Store) sources(ctx context.Context, r ref) []source {
-	out := make([]source, 0, len(s.readers)+len(s.backups))
+// sources lists the accounts that can serve the blob: active ones share the
+// reads, fallbacks are tried only when every active one failed. The storage
+// channel's members are active; copies in backup channels are fallbacks,
+// unless BackupReads makes backup accounts' copies active.
+func (s *Store) sources(ctx context.Context, r ref) (active, fallback []source) {
 	for _, m := range s.readers {
-		out = append(out, source{member: m, msg: r.MsgID})
+		active = append(active, source{member: m, msg: r.MsgID})
 	}
 	if len(s.backups) == 0 {
-		return out
+		return active, nil
 	}
 	replicas, err := s.meta.Replicas(ctx, r.MsgID)
 	if err != nil {
 		s.log.Warn("look up replicas", "msg", r.MsgID, "err", err)
-		return out
+		return active, nil
 	}
 	for _, b := range s.backups {
-		if id, ok := replicas[b.Name]; ok {
-			out = append(out, source{member: b.Replica, msg: id})
+		id, ok := replicas[b.Name]
+		if !ok {
+			continue
+		}
+		src := source{member: b.Replica, msg: id}
+		if s.opts.BackupReads && !s.isReader(b.Name) {
+			active = append(active, src)
+		} else {
+			fallback = append(fallback, src)
 		}
 	}
-	return out
+	return active, fallback
+}
+
+func (s *Store) isReader(account string) bool {
+	for _, m := range s.readers {
+		if m.Account.Name == account {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) key(src source) locKey {
@@ -365,7 +385,7 @@ func (s *Store) ReadRange(ctx context.Context, rawRef string, blobSize, offset, 
 	if err := json.Unmarshal([]byte(rawRef), &r); err != nil {
 		return fmt.Errorf("bad telegram blob ref: %w", err)
 	}
-	srcs := s.sources(ctx, r)
+	srcs, fallback := s.sources(ctx, r)
 	slots := sourceSlots(len(srcs), s.opts.DownloadWindows)
 	return streamWindows(ctx, offset, length, s.opts.DownloadWindows, w, func(ctx context.Context, _ int, ws, n int64) ([]byte, error) {
 		var first int
@@ -375,7 +395,7 @@ func (s *Store) ReadRange(ctx context.Context, rawRef string, blobSize, offset, 
 			return nil, ctx.Err()
 		}
 		defer func() { slots <- first }()
-		return s.fetchWindow(ctx, srcs, first, r, blobSize, ws, n)
+		return s.fetchWindow(ctx, srcs, fallback, first, r, blobSize, ws, n)
 	})
 }
 
@@ -446,10 +466,13 @@ func streamWindows(ctx context.Context, offset, length int64, inFlight int, w io
 
 // fetchWindow tries the sources starting from the given one, moving on when
 // one fails.
-func (s *Store) fetchWindow(ctx context.Context, srcs []source, turn int, r ref, blobSize, offset, n int64) ([]byte, error) {
+func (s *Store) fetchWindow(ctx context.Context, srcs, fallback []source, turn int, r ref, blobSize, offset, n int64) ([]byte, error) {
 	var errs []error
+	order := make([]source, 0, len(srcs)+len(fallback))
 	for _, i := range sourceOrder(len(srcs), turn) {
-		src := srcs[i]
+		order = append(order, srcs[i])
+	}
+	for _, src := range append(order, fallback...) {
 		data, err := s.fetchFrom(ctx, src, r, blobSize, offset, n)
 		if err == nil {
 			return data, nil

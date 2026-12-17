@@ -32,15 +32,27 @@ S3 klient ──HTTP──► teles3 serve ──MTProto──► Telegram
 - Metadata bazasi (`meta.db`) har 10 daqiqada (o'zgarish bo'lsa) Telegram kanallariga
   zaxiralanadi va pin qilinadi.
 
-## O'rnatish
+## Tez o'rnatish: `teles3 setup`
 
 Go 1.24+ kerak:
 
 ```bash
 git clone <repo> teles3 && cd teles3
 go build -o teles3 ./cmd/teles3
-sudo install -m 755 teles3 /usr/local/bin/
+sudo ./teles3 setup
 ```
+
+Terminalda o'rnatish ustasi ochiladi: API ID/hash, manzil, S3 kalitlari (avtomatik yaratiladi),
+Telegram'ga kirish (raqam, kod, 2FA parol) — hammasi formada, fayllarni qo'lda ochish shart emas.
+`root` sifatida systemd bor serverda u to'liq xizmat o'rnatadi: `teles3` foydalanuvchisi,
+`/var/lib/teles3`, `/etc/teles3/teles3.env`, `/usr/local/bin/teles3`, systemd xizmati va
+ishga tushiradi. Oddiy foydalanuvchida sozlamalar `~/.config/teles3/teles3.env` ga yoziladi.
+
+Keyin `teles3` (yoki `teles3 setup`) **boshqaruv paneli**ni ochadi: holat, ulanish ma'lumotlari
+(mc / aws / boto3 buyruqlari tayyor), yordamchi va zaxira akkauntlar, ochiq joylar, sozlamalar,
+S3 kalitlarini yangilash, serverni qayta ishga tushirish va loglar.
+
+Quyidagi bo'limlar xuddi shuni qo'lda qilish yo'lini tushuntiradi.
 
 ## 1. Telegram API kaliti
 
@@ -48,7 +60,9 @@ sudo install -m 755 teles3 /usr/local/bin/
 
 ## 2. Sozlamalar
 
-Barcha sozlamalar muhit o'zgaruvchilari orqali beriladi. Namuna fayl: [`deploy/teles3.env.example`](deploy/teles3.env.example).
+Sozlamalar faylda turadi va dastur uni o'zi o'qiydi: serverda `/etc/teles3/teles3.env`, aks holda
+`~/.config/teles3/teles3.env` (yoki `TELES3_CONFIG` ko'rsatgan fayl). Muhit o'zgaruvchilari fayldan ustun.
+Namuna: [`deploy/teles3.env.example`](deploy/teles3.env.example).
 
 | O'zgaruvchi | Sukut | Ma'nosi |
 |---|---|---|
@@ -73,6 +87,7 @@ Barcha sozlamalar muhit o'zgaruvchilari orqali beriladi. Namuna fayl: [`deploy/t
 | `TELES3_INBOX_BUCKET` | `inbox` | Kanalga qo'lda tashlangan fayllar tushadigan bucket; bo'sh qiymat (`TELES3_INBOX_BUCKET=`) o'chiradi |
 | `TELES3_TLS_CERT`, `TELES3_TLS_KEY` | — | HTTPS uchun sertifikat (ixtiyoriy) |
 | `TELES3_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
+| `TELES3_BACKUP_READS` | `false` | `true`: zaxira akkauntlar ham yuklab olishda qatnashadi. `false`: faqat nusxa saqlaydi, asosiy kanal fayl bera olmasagina ishlatiladi |
 | `TELES3_BACKEND` | `telegram` | `disk` — Telegram'siz lokal sinov rejimi |
 
 ## 3. Akkauntlarga kirish
@@ -80,7 +95,6 @@ Barcha sozlamalar muhit o'zgaruvchilari orqali beriladi. Namuna fayl: [`deploy/t
 Har bir akkaunt uchun bir marta (kod Telegram'ga keladi):
 
 ```bash
-set -a; . /etc/teles3/teles3.env; set +a
 teles3 login main        # asosiy akkaunt
 teles3 login helper1     # yordamchi (ixtiyoriy)
 teles3 login backup1     # zaxira (ixtiyoriy)

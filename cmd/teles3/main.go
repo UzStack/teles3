@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"golang.org/x/term"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 const usage = `teles3 - Telegram ustidagi S3 server
 
 Buyruqlar:
+  teles3 [setup]                  O'rnatish ustasi va boshqaruv paneli (terminalda)
   teles3 login [nom]              Telegram akkauntga kirish (nom sukut bo'yicha: main)
   teles3 logout [nom]             Akkaunt sessiyasini yopish
   teles3 serve                    S3 serverni ishga tushirish
@@ -48,13 +50,28 @@ Buyruqlar:
 Har bir akkaunt (asosiy, yordamchi, zaxira) o'zining "TeleS3 Backup" kanalida
 har bir faylning nusxasini saqlaydi: Telegram forward qiladi, qayta yuklanmaydi.
 
-Sozlamalar TELES3_* muhit o'zgaruvchilari orqali beriladi (README.md ga qarang).
+Sozlamalar faylda (teles3 setup yozadi): serverda /etc/teles3/teles3.env,
+aks holda ~/.config/teles3/teles3.env. TELES3_* muhit o'zgaruvchilari ustun turadi.
 `
 
 func main() {
-	if len(os.Args) < 2 {
+	command := "setup"
+	if len(os.Args) >= 2 {
+		command = os.Args[1]
+	} else if !term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
+	}
+	// setup works before there is any valid configuration: it writes one.
+	if command == "setup" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := runSetup(ctx)
+		stop()
+		if err != nil && !errors.Is(err, errCancelled) {
+			failLine("%v", err)
+			os.Exit(1)
+		}
+		return
 	}
 	cfg, err := loadConfig()
 	if err != nil {
@@ -68,7 +85,7 @@ func main() {
 	defer stop()
 
 	args := os.Args[2:]
-	switch os.Args[1] {
+	switch command {
 	case "login":
 		err = runLogin(ctx, cfg, accountArg(args, cfg.PrimaryAccount))
 	case "logout":
@@ -97,7 +114,11 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		log.Error(os.Args[1]+" failed", "err", err)
+		if term.IsTerminal(int(os.Stderr.Fd())) {
+			failLine("%s: %v", command, err)
+		} else {
+			log.Error(command+" failed", "err", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -111,21 +132,6 @@ func accountArg(args []string, def string) string {
 
 func tgConfig(cfg config) telegram.Config {
 	return telegram.Config{APIID: cfg.APIID, APIHash: cfg.APIHash, DataDir: cfg.DataDir}
-}
-
-func runLogin(ctx context.Context, cfg config, name string) error {
-	client, err := telegram.NewClient(tgConfig(cfg), name)
-	if err != nil {
-		return err
-	}
-	return client.Run(ctx, func(ctx context.Context) error {
-		user, err := telegram.Login(ctx, client, os.Stdin, os.Stdout)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("%q akkauntiga kirildi: %s %s (id %d)\n", name, user.FirstName, user.LastName, user.ID)
-		return nil
-	})
 }
 
 func runLogout(ctx context.Context, cfg config, name string) error {
@@ -316,7 +322,8 @@ func runServe(ctx context.Context, cfg config, log *slog.Logger) error {
 		return err
 	}
 	tgStore, err := telegram.Setup(runCtx, accounts, roles, store, telegram.StoreOptions{
-		UploadThreads: cfg.UploadThreads, DownloadWindows: cfg.DownloadWindows, MaxUploads: cfg.MaxUploads, Logger: log,
+		UploadThreads: cfg.UploadThreads, DownloadWindows: cfg.DownloadWindows, MaxUploads: cfg.MaxUploads,
+		BackupReads: cfg.BackupReads, Logger: log,
 	}, log)
 	if err != nil {
 		return err

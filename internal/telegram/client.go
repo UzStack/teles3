@@ -136,8 +136,13 @@ func StartAccounts(ctx context.Context, cfg Config, names []string, log *slog.Lo
 	return accounts, wait, errors.Join(errs...)
 }
 
-// Login signs in interactively from the terminal.
+// Login signs in interactively from the terminal, line by line.
 func Login(ctx context.Context, c *telegram.Client, in io.Reader, out io.Writer) (*tg.User, error) {
+	return LoginWith(ctx, c, &terminalAuth{in: bufio.NewReader(in), out: out})
+}
+
+// LoginWith signs in, asking a for the phone, code and password.
+func LoginWith(ctx context.Context, c *telegram.Client, a auth.UserAuthenticator) (*tg.User, error) {
 	status, err := c.Auth().Status(ctx)
 	if err != nil {
 		return nil, err
@@ -145,8 +150,7 @@ func Login(ctx context.Context, c *telegram.Client, in io.Reader, out io.Writer)
 	if status.Authorized {
 		return status.User, nil
 	}
-	ta := &terminalAuth{in: bufio.NewReader(in), out: out}
-	if err := auth.NewFlow(ta, auth.SendCodeOptions{}).Run(ctx, c.Auth()); err != nil {
+	if err := auth.NewFlow(a, auth.SendCodeOptions{}).Run(ctx, c.Auth()); err != nil {
 		return nil, err
 	}
 	return c.Self(ctx)
