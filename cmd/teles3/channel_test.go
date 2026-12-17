@@ -58,7 +58,7 @@ func TestChannelCommands(t *testing.T) {
 	}
 	mustContain(t, run("stat", 99), "❌")
 
-	mustContain(t, run("share download 24h", 7), "Muddati", "X-Amz-Signature")
+	mustContain(t, run("share download 24h", 7), "Muddati", "inbox/kino 1.mp4</code>", "X-Amz-Signature")
 	mustContain(t, run("share upload inbox/new.bin", 0), "curl -T", "X-Amz-Expires=604800")
 	mustContain(t, run("share download 30d", 7), "❌", "7 kun")
 

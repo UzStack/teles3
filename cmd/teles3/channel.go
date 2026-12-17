@@ -493,10 +493,11 @@ func (c *channelCommands) share(ctx context.Context, in call) (string, error) {
 		}
 		until := when(time.Now().Add(expires))
 		if mode == "upload" {
-			fmt.Fprintf(&b, "⬆️ <b>Yuklash havolasi</b> — %s\n<blockquote>Muddati: %s gacha</blockquote>\n%s\n\n%s",
+			fmt.Fprintf(&b, "⬆️ <b>Yuklash havolasi</b> — %s\n<blockquote>⏳ Muddati: %s gacha</blockquote>\n%s\n\n%s",
 				code(objectPath(t[0], t[1])), until, link(u), code(fmt.Sprintf("curl -T fayl %q", u)))
 		} else {
-			fmt.Fprintf(&b, "🔗 <b>%s</b>\n<blockquote>Muddati: %s gacha</blockquote>\n%s", esc(path.Base(t[1])), until, link(u))
+			fmt.Fprintf(&b, "🔗 <b>%s</b>\n<blockquote>📦 Joyi: %s\n⏳ Muddati: %s gacha</blockquote>\n%s",
+				esc(path.Base(t[1])), code(objectPath(t[0], t[1])), until, link(u))
 		}
 	}
 	return b.String(), nil
