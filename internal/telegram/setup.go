@@ -13,7 +13,7 @@ import (
 // Roles says what each signed-in account does.
 type Roles struct {
 	Primary      string   // owns the storage channel and uploads
-	Helpers      []string // join the storage channel and share downloads
+	Helpers      []string // join the storage channel and share uploads and downloads
 	Backups      []string // keep a copy of every blob in their own channel
 	StorageTitle string
 	BackupTitle  string
@@ -98,6 +98,15 @@ func Setup(ctx context.Context, accounts map[string]*Account, roles Roles, m *me
 			return nil, err
 		}
 		helpers = append(helpers, h)
+	}
+	if len(helpers) > 0 {
+		ids := make([]int64, len(helpers))
+		for i, h := range helpers {
+			ids[i] = h.Account.User.ID
+		}
+		if err := GrantPosting(ctx, primaryAcc.API, storage, ids); err != nil {
+			return nil, err
+		}
 	}
 	var backups []Backup
 	for _, name := range roles.Backups {

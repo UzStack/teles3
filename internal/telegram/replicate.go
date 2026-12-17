@@ -137,7 +137,7 @@ func (s *Store) UploadBackup(ctx context.Context, path string) error {
 		return err
 	}
 	name := fmt.Sprintf("teles3-meta-%s.db", time.Now().UTC().Format("20060102-150405"))
-	msg, _, err := s.sendFile(ctx, name, f, info.Size())
+	msg, _, err := s.sendFile(ctx, s.primary, name, f, info.Size())
 	if err != nil {
 		return err
 	}

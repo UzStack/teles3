@@ -45,9 +45,11 @@ type Backup struct {
 }
 
 // ref is the blob reference kept in the metadata store. Document fields are
-// a cache for the primary account and may be empty.
+// a cache valid only for the account that uploaded the blob (empty Account
+// means the primary) and may be empty.
 type ref struct {
 	MsgID      int    `json:"m"`
+	Account    string `json:"a,omitempty"`
 	DocID      int64  `json:"i,omitempty"`
 	AccessHash int64  `json:"h,omitempty"`
 	FileRef    []byte `json:"r,omitempty"`
@@ -56,15 +58,15 @@ type ref struct {
 type StoreOptions struct {
 	UploadThreads   int // parts of one upload in flight; 0 keeps the library default
 	DownloadWindows int // windows of one read in flight, over all accounts
-	MaxUploads      int // uploads running at once
+	MaxUploads      int // uploads running at once per uploading account
 	Logger          *slog.Logger
 }
 
-// Store is a blob.Store over the storage channel: the primary account
-// uploads, every member account downloads, backups hold copies.
+// Store is a blob.Store over the storage channel: the primary and helper
+// accounts upload and download, backups hold copies.
 type Store struct {
 	primary Member
-	readers []Member
+	readers []Member // also the uploaders: Telegram caps each account's upload speed
 	backups []Backup
 	meta    *meta.Store
 	opts    StoreOptions
@@ -74,6 +76,7 @@ type Store struct {
 
 	mu   sync.Mutex
 	locs map[locKey]*tg.InputDocumentFileLocation
+	busy []int // uploads running per reader
 }
 
 type locKey struct {
@@ -105,7 +108,8 @@ func NewStore(primary Member, helpers []Member, backups []Backup, m *meta.Store,
 		backups: backups,
 		meta:    m,
 		opts:    opts,
-		uploads: make(chan struct{}, opts.MaxUploads),
+		uploads: make(chan struct{}, opts.MaxUploads*len(readers)),
+		busy:    make([]int, len(readers)),
 		log:     opts.Logger,
 		locs:    map[locKey]*tg.InputDocumentFileLocation{},
 	}
@@ -137,15 +141,22 @@ func (s *Store) Put(ctx context.Context, r io.Reader, size int64) (string, error
 	if _, err := rand.Read(id[:]); err != nil {
 		return "", err
 	}
-	msg, doc, err := s.sendFile(ctx, "blob-"+hex.EncodeToString(id[:])+".bin", r, size)
+	i := s.acquireUploader()
+	defer s.releaseUploader(i)
+	up := s.readers[i]
+	msg, doc, err := s.sendFile(ctx, up, "blob-"+hex.EncodeToString(id[:])+".bin", r, size)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("account %s: %w", up.Account.Name, err)
 	}
 	if doc.Size != size {
 		s.deleteQuietly(s.primary, msg.ID)
 		return "", fmt.Errorf("telegram stored %d bytes, expected %d", doc.Size, size)
 	}
-	b, err := json.Marshal(ref{MsgID: msg.ID, DocID: doc.ID, AccessHash: doc.AccessHash, FileRef: doc.FileReference})
+	owner := ""
+	if up.Account != s.primary.Account {
+		owner = up.Account.Name
+	}
+	b, err := json.Marshal(ref{MsgID: msg.ID, Account: owner, DocID: doc.ID, AccessHash: doc.AccessHash, FileRef: doc.FileReference})
 	if err != nil {
 		return "", err
 	}
@@ -158,9 +169,30 @@ func (s *Store) Put(ctx context.Context, r io.Reader, size int64) (string, error
 	return string(b), nil
 }
 
-// sendFile uploads r as a document message of the storage channel.
-func (s *Store) sendFile(ctx context.Context, name string, r io.Reader, size int64) (*tg.Message, *tg.Document, error) {
-	up := s.primary.Account.Client.Uploader()
+// acquireUploader picks the account with the fewest uploads running.
+func (s *Store) acquireUploader() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	best := 0
+	for i, n := range s.busy {
+		if n < s.busy[best] {
+			best = i
+		}
+	}
+	s.busy[best]++
+	return best
+}
+
+func (s *Store) releaseUploader(i int) {
+	s.mu.Lock()
+	s.busy[i]--
+	s.mu.Unlock()
+}
+
+// sendFile uploads r through the member's account as a document message of
+// the storage channel.
+func (s *Store) sendFile(ctx context.Context, m Member, name string, r io.Reader, size int64) (*tg.Message, *tg.Document, error) {
+	up := m.Account.Client.Uploader()
 	if s.opts.UploadThreads > 0 {
 		up = up.WithThreads(s.opts.UploadThreads)
 	}
@@ -168,9 +200,9 @@ func (s *Store) sendFile(ctx context.Context, name string, r io.Reader, size int
 	if err != nil {
 		return nil, nil, fmt.Errorf("upload: %w", err)
 	}
-	updates, err := s.primary.Account.API.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+	updates, err := m.Account.API.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
 		Silent: true,
-		Peer:   s.primary.Channel.peer(),
+		Peer:   m.Channel.peer(),
 		Media: &tg.InputMediaUploadedDocument{
 			ForceFile:  true,
 			File:       file,
@@ -265,7 +297,7 @@ func (s *Store) location(ctx context.Context, src source, r ref) (*tg.InputDocum
 	if ok {
 		return loc, nil
 	}
-	if src.member.Account == s.primary.Account && src.msg == r.MsgID && r.DocID != 0 {
+	if src.msg == r.MsgID && r.DocID != 0 && s.uploadedBy(src, r) {
 		loc = &tg.InputDocumentFileLocation{ID: r.DocID, AccessHash: r.AccessHash, FileReference: r.FileRef}
 	} else {
 		msg, err := getMessage(ctx, src.member.Account.API, src.member.Channel, src.msg)
@@ -280,6 +312,13 @@ func (s *Store) location(ctx context.Context, src source, r ref) (*tg.InputDocum
 	}
 	s.remember(src, loc)
 	return loc, nil
+}
+
+func (s *Store) uploadedBy(src source, r ref) bool {
+	if r.Account == "" {
+		return src.member.Account == s.primary.Account
+	}
+	return src.member.Account.Name == r.Account
 }
 
 // refresher fetches the message again on an expired file reference.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -72,5 +73,20 @@ func TestSourceOrderRotatesAccounts(t *testing.T) {
 	got := sourceOrder(3, 4)
 	if want := []int{1, 2, 0}; len(got) != 3 || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
 		t.Fatalf("order %v, want %v", got, want)
+	}
+}
+
+func TestAcquireUploaderSpreadsLoad(t *testing.T) {
+	s := &Store{busy: make([]int, 3)}
+	var got []int
+	for range 6 {
+		got = append(got, s.acquireUploader())
+	}
+	if want := []int{0, 1, 2, 0, 1, 2}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("picked %v, want %v", got, want)
+	}
+	s.releaseUploader(1)
+	if i := s.acquireUploader(); i != 1 {
+		t.Fatalf("picked %d after account 1 freed up, want 1", i)
 	}
 }

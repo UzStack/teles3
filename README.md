@@ -9,7 +9,7 @@ Telegram akkauntingizdagi **yopiq kanalda** saqlanadi. Har qanday S3 klienti
 ```
 S3 klient ──HTTP──► teles3 serve ──MTProto──► Telegram
                        │                       ├─ "TeleS3 Storage" kanali (asosiy akkaunt)
-                       │                       ├─ yordamchi akkauntlar (yuklab olishni tezlatadi)
+                       │                       ├─ yordamchi akkauntlar (yuklash va yuklab olishni tezlatadi)
                        │                       └─ "TeleS3 Backup" kanallari (zaxira akkauntlar)
                        └─ meta.db (SQLite): bucket/kalit → Telegram xabarlari
 ```
@@ -22,6 +22,11 @@ S3 klient ──HTTP──► teles3 serve ──MTProto──► Telegram
 - Oynalar akkauntlar o'rtasida navbat bilan taqsimlanadi: 3 ta akkaunt bo'lsa, faylning
   turli qismlari 3 ta akkauntdan parallel olinadi. Bitta akkaunt xato bersa, o'sha oyna
   keyingi akkauntdan olinadi.
+- Telegram har bir akkauntning yuklash tezligini cheklaydi (o'lchovda ~18 MB/s). Shuning uchun
+  bo'laklar asosiy va yordamchi akkauntlar o'rtasida taqsimlab yuklanadi: 3 ta akkaunt ≈ 3 barobar.
+  Bu multipart yuklashda (mc, boto3, AWS SDK parallel qism yuboradi) ishlaydi; bitta oddiy PUT
+  ketma-ket keladi va bitta akkaunt tezligida qoladi. Yordamchilarga kanalga yozish huquqini
+  asosiy akkaunt avtomatik beradi.
 - Yuklash ham oqim bilan: so'rov tanasi diskka yozilmasdan Telegram'ga uzatiladi. MD5/SHA256
   va imzolar yo'l-yo'lakay tekshiriladi.
 - Metadata bazasi (`meta.db`) har 10 daqiqada (o'zgarish bo'lsa) Telegram kanallariga
@@ -53,13 +58,13 @@ Barcha sozlamalar muhit o'zgaruvchilari orqali beriladi. Namuna fayl: [`deploy/t
 | `TELES3_DATA_DIR` | `~/.local/share/teles3` | Sessiyalar va `meta.db` |
 | `TELES3_REGION` | `us-east-1` | S3 region nomi |
 | `TELES3_PRIMARY_ACCOUNT` | `main` | Kanal egasi, yuklashni bajaradi |
-| `TELES3_HELPER_ACCOUNTS` | — | Vergul bilan: yuklab olishga yordam beruvchi akkauntlar |
+| `TELES3_HELPER_ACCOUNTS` | — | Vergul bilan: yuklash va yuklab olishga yordam beruvchi akkauntlar |
 | `TELES3_BACKUP_ACCOUNTS` | — | Vergul bilan: har bir faylning nusxasini saqlovchi akkauntlar |
 | `TELES3_CHANNEL_TITLE` | `TeleS3 Storage` | Asosiy kanal nomi |
 | `TELES3_BACKUP_CHANNEL_TITLE` | `TeleS3 Backup` | Zaxira kanallari nomi |
 | `TELES3_CHUNK_SIZE_MB` | `512` | Bitta Telegram hujjatining eng katta hajmi (1–2000) |
 | `TELES3_DOWNLOAD_WINDOWS` | akkauntlar × 4 (≤ 16) | Bitta o'qishda parallel 4 MB oynalar soni |
-| `TELES3_MAX_UPLOADS` | `4` | Bir vaqtda Telegram'ga yuklanadigan bo'laklar |
+| `TELES3_MAX_UPLOADS` | `4` | Har bir akkaunt bir vaqtda yuklaydigan bo'laklar |
 | `TELES3_UPLOAD_THREADS` | kutubxona sukuti | Bitta yuklashdagi parallel qismlar |
 | `TELES3_BACKUP_INTERVAL` | `10m` | Metadata zaxirasi oralig'i (`0` — o'chirish) |
 | `TELES3_PUBLIC_URL` | `http://LISTEN` | `presign` havolalari uchun tashqi manzil |

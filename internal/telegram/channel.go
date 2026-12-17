@@ -201,3 +201,45 @@ func messageDocument(msg *tg.Message) (*tg.Document, error) {
 	}
 	return doc, nil
 }
+
+// GrantPosting makes the members admins of the channel allowed to post, so
+// they can upload blobs into it. Members that already may post are left alone.
+func GrantPosting(ctx context.Context, owner *tg.Client, c Channel, userIDs []int64) error {
+	want := map[int64]bool{}
+	for _, id := range userIDs {
+		want[id] = true
+	}
+	res, err := owner.ChannelsGetParticipants(ctx, &tg.ChannelsGetParticipantsRequest{
+		Channel: c.input(), Filter: &tg.ChannelParticipantsRecent{}, Limit: 200,
+	})
+	if err != nil {
+		return fmt.Errorf("list channel members: %w", err)
+	}
+	list, ok := res.(*tg.ChannelsChannelParticipants)
+	if !ok {
+		return fmt.Errorf("unexpected member list %T", res)
+	}
+	for _, p := range list.Participants {
+		if a, ok := p.(*tg.ChannelParticipantAdmin); ok && a.AdminRights.PostMessages {
+			delete(want, a.UserID)
+		}
+	}
+	for _, u := range list.Users {
+		user, ok := u.(*tg.User)
+		if !ok || !want[user.ID] {
+			continue
+		}
+		if _, err := owner.ChannelsEditAdmin(ctx, &tg.ChannelsEditAdminRequest{
+			Channel:     c.input(),
+			UserID:      user.AsInput(),
+			AdminRights: tg.ChatAdminRights{PostMessages: true},
+		}); err != nil {
+			return fmt.Errorf("let user %d post: %w", user.ID, err)
+		}
+		delete(want, user.ID)
+	}
+	if len(want) > 0 {
+		return fmt.Errorf("%d account(s) are not members of the storage channel", len(want))
+	}
+	return nil
+}
