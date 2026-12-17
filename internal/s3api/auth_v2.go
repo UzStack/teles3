@@ -83,15 +83,31 @@ func (a *authenticator) checkV2(r *http.Request, query url.Values, date, sig str
 	for _, name := range amz {
 		b.WriteString(name + ":" + headerValue(r, name) + "\n")
 	}
-	b.WriteString(a.v2Resource(r, query))
+	head := b.String()
 
-	m := hmac.New(sha1.New, []byte(a.creds.SecretKey))
-	m.Write([]byte(b.String()))
-	want := base64.StdEncoding.EncodeToString(m.Sum(nil))
-	if !hmac.Equal([]byte(want), []byte(sig)) {
-		return nil, errSignatureMismatch
+	for _, res := range v2ResourceForms(a.v2Resource(r, query)) {
+		m := hmac.New(sha1.New, []byte(a.creds.SecretKey))
+		m.Write([]byte(head + res))
+		if hmac.Equal([]byte(base64.StdEncoding.EncodeToString(m.Sum(nil))), []byte(sig)) {
+			return &signedRequest{payloadHash: unsignedPayload}, nil
+		}
 	}
-	return &signedRequest{payloadHash: unsignedPayload}, nil
+	return nil, errSignatureMismatch
+}
+
+// v2ResourceForms are the resources a client may have signed. The SigV2
+// rules write a bucket as "/bucket/" (boto3 does) even when the request path
+// is "/bucket", while other clients sign the path as sent.
+func v2ResourceForms(res string) []string {
+	path, sub, hasSub := strings.Cut(res, "?")
+	if strings.Count(path, "/") != 1 || len(path) < 2 {
+		return []string{res}
+	}
+	alt := path + "/"
+	if hasSub {
+		alt += "?" + sub
+	}
+	return []string{res, alt}
 }
 
 func (a *authenticator) v2Resource(r *http.Request, query url.Values) string {

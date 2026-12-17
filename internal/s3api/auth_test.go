@@ -160,3 +160,14 @@ func TestPresignRoundTrip(t *testing.T) {
 		t.Fatalf("path decodes to %q", r.URL.Path)
 	}
 }
+
+func TestV2ResourceForms(t *testing.T) {
+	for res, want := range map[string]int{"/": 1, "/b": 2, "/b?acl": 2, "/b/": 1, "/b/k": 1} {
+		if got := v2ResourceForms(res); len(got) != want {
+			t.Errorf("v2ResourceForms(%q) = %v", res, got)
+		}
+	}
+	if got := v2ResourceForms("/b?acl"); got[1] != "/b/?acl" {
+		t.Errorf("bucket subresource form = %q", got[1])
+	}
+}
