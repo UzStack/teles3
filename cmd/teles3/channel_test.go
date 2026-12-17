@@ -73,9 +73,10 @@ func TestChannelCommands(t *testing.T) {
 	mustContain(t, run("stat", 7), "Ochiq havola")
 	mustContain(t, run("anonymous set download media/arxiv/", 0), "media/arxiv/*")
 	mustContain(t, run("anonymous list", 0), "inbox/kino 1.mp4", "media/arxiv/*")
-	// The copy shares message 7, so the reply opened it too; it then stays
-	// public through its folder.
-	mustContain(t, run("private", 7), "Yopildi", "ochiq qoladi", "private media/arxiv/")
+	// A reply means the message's own object, not the copy sharing it.
+	mustContain(t, run("private", 7), "Yopildi", "inbox/kino 1.mp4")
+	mustContain(t, run(`private "media/arxiv/kino 1.mp4"`, 0), "ochiq qoladi", "private media/arxiv/")
+	mustContain(t, run(`cp "inbox/kino 1.mp4" "media/arxiv/kino 1.mp4" media/z/`, 0), "❌", "bitta joyga")
 	mustContain(t, run("stat inbox/kino 1.mp4", 0), "❌") // unquoted space: two words
 	mustContain(t, run(`stat "inbox/kino 1.mp4"`, 0), "Yopiq")
 	mustContain(t, run("anonymous set upload media", 0), "❌")

@@ -162,7 +162,8 @@ func parsePath(p string) (bucket, key string, err error) {
 	return bucket, key, nil
 }
 
-// replied lists the objects of the replied file message.
+// replied is the object of the replied file message: its own one, not
+// copies that share the message for a moment after cp.
 func (c *channelCommands) replied(ctx context.Context, in call) ([]meta.Object, error) {
 	if in.replyTo == 0 {
 		return nil, errors.New("faylga reply qiling yoki yo'lini yozing")
@@ -174,7 +175,7 @@ func (c *channelCommands) replied(ctx context.Context, in call) ([]meta.Object, 
 	if len(objs) == 0 {
 		return nil, errors.New("reply qilingan xabar S3'dagi fayl emas")
 	}
-	return objs, nil
+	return objs[:1], nil
 }
 
 // keysUnder lists every key with the prefix.
@@ -567,6 +568,14 @@ func (c *channelCommands) copyPlan(ctx context.Context, in call) ([][4]string, e
 	}
 	if len(plan) > 1 && !intoFolder {
 		return nil, errors.New("bir nechta fayl papkaga ko'chadi: manzil oxiriga / qo'ying")
+	}
+	seen := map[string]string{}
+	for _, p := range plan {
+		dst, src := objectPath(p[2], p[3]), objectPath(p[0], p[1])
+		if other, dup := seen[dst]; dup {
+			return nil, fmt.Errorf("%s va %s bitta joyga tushadi: %s", other, src, dst)
+		}
+		seen[dst] = src
 	}
 	return plan, nil
 }

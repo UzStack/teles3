@@ -1084,10 +1084,12 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 }
 
 // ObjectsByMessage lists the objects whose data is in the given message of
-// the storage channel, with their blobs.
+// the storage channel, with their blobs, oldest first: the first is the
+// message's own object, the others are copies still sharing it.
 func (s *Store) ObjectsByMessage(ctx context.Context, msgID int) ([]Object, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT o.bucket, o.key FROM blobs b, objects o, json_each(o.blobs) j
-		WHERE json_extract(b.ref, '$.m') = ? AND j.value = b.id ORDER BY o.bucket, o.key`, msgID)
+	rows, err := s.db.QueryContext(ctx, `SELECT o.bucket, o.key FROM blobs b, objects o, json_each(o.blobs) j
+		WHERE json_extract(b.ref, '$.m') = ? AND j.value = b.id
+		GROUP BY o.bucket, o.key ORDER BY MIN(o.modified_at), o.bucket, o.key`, msgID)
 	if err != nil {
 		return nil, err
 	}
