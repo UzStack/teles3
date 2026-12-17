@@ -41,6 +41,12 @@ Buyruqlar:
   teles3 helper [ls]              Yordamchi akkauntlar
   teles3 helper add nom           Yordamchi akkaunt qo'shish (kerak bo'lsa login qiladi)
   teles3 helper rm nom            Yordamchi akkauntni olib tashlash
+  teles3 backup [ls]              Faqat zaxira saqlovchi akkauntlar
+  teles3 backup add nom           Zaxira akkaunt qo'shish (kerak bo'lsa login qiladi)
+  teles3 backup rm nom            Zaxira akkauntni olib tashlash
+
+Har bir akkaunt (asosiy, yordamchi, zaxira) o'zining "TeleS3 Backup" kanalida
+har bir faylning nusxasini saqlaydi: Telegram forward qiladi, qayta yuklanmaydi.
 
 Sozlamalar TELES3_* muhit o'zgaruvchilari orqali beriladi (README.md ga qarang).
 `
@@ -80,7 +86,9 @@ func main() {
 	case "public":
 		err = runPublic(ctx, cfg, args)
 	case "helper":
-		err = runHelper(ctx, cfg, args)
+		err = helperRole.run(ctx, cfg, args)
+	case "backup":
+		err = backupRole.run(ctx, cfg, args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return
@@ -252,7 +260,7 @@ func runPromote(ctx context.Context, cfg config, args []string) error {
 			return err
 		}
 	}
-	fmt.Printf("%q endi asosiy akkaunt. TELES3_PRIMARY_ACCOUNT=%s qiling va uni TELES3_BACKUP_ACCOUNTS dan olib tashlang.\n", name, name)
+	fmt.Printf("%q endi asosiy akkaunt. TELES3_PRIMARY_ACCOUNT=%s qiling va uni yordamchi/zaxira ro'yxatidan olib tashlang (teles3 helper rm / teles3 backup rm %s, yoki env).\n", name, name, name)
 	if missing > 0 {
 		fmt.Printf("Diqqat: %d ta blobning bu akkauntda nusxasi yo'q edi, ular o'qilmaydi.\n", missing)
 	}
@@ -285,7 +293,10 @@ func runServe(ctx context.Context, cfg config, log *slog.Logger) error {
 		return fmt.Errorf("TELES3_CHUNK_SIZE_MB is larger than a Telegram document can be")
 	}
 	roles := cfg.roles()
-	if roles.Helpers, err = allHelpers(ctx, cfg, store); err != nil {
+	if roles.Helpers, err = helperRole.all(ctx, cfg, store); err != nil {
+		return err
+	}
+	if roles.Backups, err = backupRole.all(ctx, cfg, store); err != nil {
 		return err
 	}
 	if err := roles.Validate(); err != nil {

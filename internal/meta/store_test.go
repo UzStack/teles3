@@ -133,7 +133,7 @@ func TestPromoteRekeysBlobsAndOtherReplicas(t *testing.T) {
 	ctx := context.Background()
 	s := openTest(t)
 	b1, _ := s.AddBlob(ctx, `{"m":5,"i":1,"h":2}`, 10)
-	b2, _ := s.AddBlob(ctx, `{"m":9,"i":3,"h":4}`, 10)
+	b2, _ := s.AddBlob(ctx, `{"m":9,"i":3,"h":4,"r":"x","p":"y","in":true}`, 10)
 	s.AddBlob(ctx, `{"m":11}`, 10) // no copy on the backup
 	// Backup "bk" maps 5->9 and 9->12: the new ids overlap old ones on purpose.
 	if err := s.AddReplicas(ctx, "bk", map[int]int{5: 9, 9: 12}); err != nil {
@@ -145,7 +145,7 @@ func TestPromoteRekeysBlobsAndOtherReplicas(t *testing.T) {
 		t.Fatalf("missing=%d err=%v", missing, err)
 	}
 	blobs, _ := blobsByIDForTest(s, b1.ID, b2.ID)
-	if blobs[0] != `{"m":9}` || blobs[1] != `{"m":12}` {
+	if blobs[0] != `{"m":9}` || blobs[1] != `{"m":12,"p":"y","in":true}` {
 		t.Fatalf("refs %v", blobs)
 	}
 	if r, _ := s.Replicas(ctx, 9); r["other"] != 100 || len(r) != 1 {

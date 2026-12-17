@@ -10,7 +10,7 @@ Telegram akkauntingizdagi **yopiq kanalda** saqlanadi. Har qanday S3 klienti
 S3 klient ──HTTP──► teles3 serve ──MTProto──► Telegram
                        │                       ├─ "TeleS3 Storage" kanali (asosiy akkaunt)
                        │                       ├─ yordamchi akkauntlar (yuklash va yuklab olishni tezlatadi)
-                       │                       └─ "TeleS3 Backup" kanallari (zaxira akkauntlar)
+                       │                       └─ "TeleS3 Backup" kanallari (har bir akkauntda bittadan)
                        └─ meta.db (SQLite): bucket/kalit → Telegram xabarlari
 ```
 
@@ -59,7 +59,7 @@ Barcha sozlamalar muhit o'zgaruvchilari orqali beriladi. Namuna fayl: [`deploy/t
 | `TELES3_REGION` | `us-east-1` | S3 region nomi |
 | `TELES3_PRIMARY_ACCOUNT` | `main` | Kanal egasi, yuklashni bajaradi |
 | `TELES3_HELPER_ACCOUNTS` | — | Vergul bilan: yuklash va yuklab olishga yordam beruvchi akkauntlar. Qulayrog'i: `teles3 helper add` |
-| `TELES3_BACKUP_ACCOUNTS` | — | Vergul bilan: har bir faylning nusxasini saqlovchi akkauntlar |
+| `TELES3_BACKUP_ACCOUNTS` | — | Vergul bilan: faqat zaxira saqlovchi akkauntlar. Qulayrog'i: `teles3 backup add` |
 | `TELES3_CHANNEL_TITLE` | `TeleS3 Storage` | Asosiy kanal nomi |
 | `TELES3_BACKUP_CHANNEL_TITLE` | `TeleS3 Backup` | Zaxira kanallari nomi |
 | `TELES3_CHUNK_SIZE_MB` | `512` | Bitta Telegram hujjatining eng katta hajmi (1–2000) |
@@ -98,7 +98,7 @@ teles3 serve
 Birinchi ishga tushishda:
 - asosiy akkauntda `TeleS3 Storage` yopiq kanali yaratiladi;
 - yordamchi va zaxira akkauntlar taklif havolasi orqali shu kanalga avtomatik qo'shiladi;
-- har bir zaxira akkauntda o'zining `TeleS3 Backup` kanali yaratiladi.
+- **har bir akkauntda** (asosiy, yordamchi, zaxira) o'zining `TeleS3 Backup` kanali yaratiladi.
 
 systemd bilan: [`deploy/teles3.service`](deploy/teles3.service).
 
@@ -113,7 +113,8 @@ teles3 status                     # server, akkauntlar, bucketlar, ochiq joylar,
 teles3 helper                     # yordamchi akkauntlar
 teles3 helper add helper2         # qo'shish (sessiya bo'lmasa, shu yerning o'zida login)
 teles3 helper rm helper2          # olib tashlash (uning fayllari o'qilaveradi)
-systemctl restart teles3          # helper o'zgarishlari restartdan keyin kuchga kiradi
+teles3 backup add backup1         # faqat zaxira saqlovchi akkaunt (ls / rm ham bor)
+systemctl restart teles3          # helper/backup o'zgarishlari restartdan keyin kuchga kiradi
 ```
 
 ## Ochiq (public) fayllar
@@ -223,15 +224,15 @@ Kanalga faqat siz va yordamchi akkauntlar yoza oladi, shuning uchun buyruqlar ha
 
 ## Zaxira va tiklash
 
-- **Fayllar:** har bir zaxira akkaunt yangi bloblarni o'z kanaliga **forward** qiladi
-  (Telegram ichida nusxa, qayta yuklash yo'q). Fayl o'chirilsa, nusxalari ham o'chiriladi.
-  Zaxira nusxalar o'qishda ham qatnashadi.
+- **Fayllar:** har bir akkaunt (asosiy, yordamchi va faqat zaxira uchun qo'shilganlar) har bir
+  faylni o'zining `TeleS3 Backup` kanaliga **forward** qiladi (Telegram ichida nusxa, qayta
+  yuklash yo'q). Fayl S3'dan o'chirilsa, nusxalari ham o'chiriladi. Nusxalar o'qishda ham qatnashadi.
 - **Metadata:** `meta.db` nusxasi asosiy va barcha zaxira kanallarida pin qilib saqlanadi.
 
 | Vaziyat | Nima qilinadi |
 |---|---|
 | Server diski yo'qoldi | `teles3 login main` → `teles3 restore` → `teles3 serve` |
-| Asosiy akkaunt bloklandi | `teles3 login backup1` → `teles3 restore -from backup1` (yoki mavjud bazada) → `teles3 promote backup1` → `TELES3_PRIMARY_ACCOUNT=backup1` qilib, uni `TELES3_BACKUP_ACCOUNTS` dan olib tashlang → `teles3 serve` |
+| Asosiy akkaunt bloklandi | Istalgan yordamchi yoki zaxira akkaunt bilan: `teles3 restore -from helper1` (yoki mavjud bazada) → `teles3 promote helper1` → `TELES3_PRIMARY_ACCOUNT=helper1` qilib, uni `teles3 helper rm helper1` bilan ro'yxatdan olib tashlang → `teles3 serve` |
 
 `promote` zaxira kanalini yangi asosiy kanalga aylantiradi. Boshqa zaxira akkauntlar
 yangi kanalga keyingi ishga tushishda avtomatik qo'shiladi.

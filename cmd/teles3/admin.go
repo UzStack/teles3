@@ -19,16 +19,34 @@ import (
 )
 
 const (
-	helpersKey  = "helpers"    // helper accounts added with `teles3 helper add`
 	acctInfoKey = "acct_info:" // + name: who the account is, recorded by serve
 	restartHint = "O'zgarish server qayta ishga tushganda kuchga kiradi: systemctl restart teles3"
 )
 
 var accountName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-// storedHelpers are the helper accounts kept in the database.
-func storedHelpers(ctx context.Context, store *meta.Store) ([]string, error) {
-	raw, err := store.Setting(ctx, helpersKey)
+// accountRole is a list of extra accounts: some from the environment, the
+// rest added with commands and kept in the database.
+type accountRole struct {
+	command string // teles3 <command> ls|add|rm
+	key     string // setting holding the added names
+	env     string
+	label   string
+	added   string // what the account will do, said after add
+	fromEnv func(config) []string
+}
+
+var (
+	helperRole = accountRole{command: "helper", key: "helpers", env: "TELES3_HELPER_ACCOUNTS", label: "yordamchi",
+		added:   "u ham fayl yuklaydi, o'qiydi va o'zining zaxira kanalini yuritadi",
+		fromEnv: func(c config) []string { return c.HelperAccounts }}
+	backupRole = accountRole{command: "backup", key: "backups", env: "TELES3_BACKUP_ACCOUNTS", label: "zaxira",
+		added:   "u faqat o'zining zaxira kanalida har bir faylning nusxasini saqlaydi",
+		fromEnv: func(c config) []string { return c.BackupAccounts }}
+)
+
+func (r accountRole) stored(ctx context.Context, store *meta.Store) ([]string, error) {
+	raw, err := store.Setting(ctx, r.key)
 	if errors.Is(err, meta.ErrNotFound) {
 		return nil, nil
 	}
@@ -37,29 +55,29 @@ func storedHelpers(ctx context.Context, store *meta.Store) ([]string, error) {
 	}
 	var names []string
 	if err := json.Unmarshal([]byte(raw), &names); err != nil {
-		return nil, fmt.Errorf("stored helper list: %w", err)
+		return nil, fmt.Errorf("stored %s list: %w", r.command, err)
 	}
 	return names, nil
 }
 
-func saveHelpers(ctx context.Context, store *meta.Store, names []string) error {
+func (r accountRole) save(ctx context.Context, store *meta.Store, names []string) error {
 	if len(names) == 0 {
-		return store.DeleteSetting(ctx, helpersKey)
+		return store.DeleteSetting(ctx, r.key)
 	}
 	b, err := json.Marshal(names)
 	if err != nil {
 		return err
 	}
-	return store.SetSetting(ctx, helpersKey, string(b))
+	return store.SetSetting(ctx, r.key, string(b))
 }
 
-// allHelpers joins the helpers of the environment and of the database.
-func allHelpers(ctx context.Context, cfg config, store *meta.Store) ([]string, error) {
-	stored, err := storedHelpers(ctx, store)
+// all joins the accounts of the environment and of the database.
+func (r accountRole) all(ctx context.Context, cfg config, store *meta.Store) ([]string, error) {
+	stored, err := r.stored(ctx, store)
 	if err != nil {
 		return nil, err
 	}
-	out := slices.Clone(cfg.HelperAccounts)
+	out := slices.Clone(r.fromEnv(cfg))
 	for _, n := range stored {
 		if !slices.Contains(out, n) {
 			out = append(out, n)
@@ -75,7 +93,7 @@ func openMeta(cfg config) (*meta.Store, error) {
 	return meta.Open(cfg.metaPath())
 }
 
-func runHelper(ctx context.Context, cfg config, args []string) error {
+func (r accountRole) run(ctx context.Context, cfg config, args []string) error {
 	if len(args) == 0 {
 		args = []string{"ls"}
 	}
@@ -84,47 +102,53 @@ func runHelper(ctx context.Context, cfg config, args []string) error {
 		return err
 	}
 	defer store.Close()
-	stored, err := storedHelpers(ctx, store)
+	stored, err := r.stored(ctx, store)
 	if err != nil {
 		return err
 	}
 	switch args[0] {
 	case "ls", "list":
-		return listHelpers(ctx, cfg, store, stored)
+		return r.list(ctx, cfg, store)
 	case "add", "rm", "remove":
 	default:
-		return errors.New("usage: teles3 helper [ls | add <nom> | rm <nom>]")
+		return fmt.Errorf("usage: teles3 %s [ls | add <nom> | rm <nom>]", r.command)
 	}
 	if len(args) != 2 {
-		return fmt.Errorf("usage: teles3 helper %s <nom>", args[0])
+		return fmt.Errorf("usage: teles3 %s %s <nom>", r.command, args[0])
 	}
 	name := args[1]
 	if args[0] == "add" {
-		return addHelper(ctx, cfg, store, stored, name)
+		return r.add(ctx, cfg, store, stored, name)
 	}
-	if slices.Contains(cfg.HelperAccounts, name) {
-		return fmt.Errorf("%s is set in TELES3_HELPER_ACCOUNTS: remove it there", name)
+	if slices.Contains(r.fromEnv(cfg), name) {
+		return fmt.Errorf("%s is set in %s: remove it there", name, r.env)
 	}
 	if !slices.Contains(stored, name) {
-		return fmt.Errorf("%s is not a helper account", name)
+		return fmt.Errorf("%s is not a %s account", name, r.command)
 	}
-	if err := saveHelpers(ctx, store, slices.DeleteFunc(stored, func(n string) bool { return n == name })); err != nil {
+	if err := r.save(ctx, store, slices.DeleteFunc(stored, func(n string) bool { return n == name })); err != nil {
 		return err
 	}
-	// Its blobs stay readable: every account in the channel can read them.
-	fmt.Printf("%q yordamchi akkauntlardan olib tashlandi. Sessiyasini ham yopish uchun: teles3 logout %s\n%s\n", name, name, restartHint)
+	// Its copies stay in its channel but are no longer kept up to date.
+	fmt.Printf("%q %s akkauntlardan olib tashlandi. Sessiyasini ham yopish uchun: teles3 logout %s\n%s\n", name, r.label, name, restartHint)
 	return nil
 }
 
-func addHelper(ctx context.Context, cfg config, store *meta.Store, stored []string, name string) error {
+func (r accountRole) add(ctx context.Context, cfg config, store *meta.Store, stored []string, name string) error {
 	if !accountName.MatchString(name) {
 		return errors.New("account name: lowercase letters, digits, - and _, up to 32 characters")
 	}
-	if name == cfg.PrimaryAccount || slices.Contains(cfg.BackupAccounts, name) {
-		return fmt.Errorf("%s is already the primary or a backup account", name)
+	if name == cfg.PrimaryAccount {
+		return fmt.Errorf("%s is the primary account", name)
 	}
-	if slices.Contains(cfg.HelperAccounts, name) || slices.Contains(stored, name) {
-		return fmt.Errorf("%s is already a helper account", name)
+	for _, other := range []accountRole{helperRole, backupRole} {
+		names, err := other.all(ctx, cfg, store)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(names, name) {
+			return fmt.Errorf("%s is already a %s account", name, other.command)
+		}
 	}
 	if _, err := os.Stat(telegram.SessionPath(cfg.DataDir, name)); errors.Is(err, os.ErrNotExist) {
 		fmt.Printf("%q akkauntiga kirilmagan, hozir kiramiz.\n", name)
@@ -134,27 +158,27 @@ func addHelper(ctx context.Context, cfg config, store *meta.Store, stored []stri
 	} else if err != nil {
 		return err
 	}
-	if err := saveHelpers(ctx, store, append(stored, name)); err != nil {
+	if err := r.save(ctx, store, append(stored, name)); err != nil {
 		return err
 	}
-	fmt.Printf("%q yordamchi akkaunt qilindi: u ham fayl yuklaydi va o'qiydi.\n%s\n", name, restartHint)
+	fmt.Printf("%q %s akkaunt qilindi: %s.\n%s\n", name, r.label, r.added, restartHint)
 	return nil
 }
 
-func listHelpers(ctx context.Context, cfg config, store *meta.Store, stored []string) error {
-	all, err := allHelpers(ctx, cfg, store)
+func (r accountRole) list(ctx context.Context, cfg config, store *meta.Store) error {
+	all, err := r.all(ctx, cfg, store)
 	if err != nil {
 		return err
 	}
 	if len(all) == 0 {
-		fmt.Println("Yordamchi akkaunt yo'q. Qo'shish: teles3 helper add <nom>")
+		fmt.Printf("%s akkaunt yo'q. Qo'shish: teles3 %s add <nom>\n", strings.ToUpper(r.label[:1])+r.label[1:], r.command)
 		return nil
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NOM\tQAYERDAN\tSESSIYA\tAKKAUNT")
 	for _, n := range all {
 		source := "buyruq"
-		if slices.Contains(cfg.HelperAccounts, n) {
+		if slices.Contains(r.fromEnv(cfg), n) {
 			source = "env"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", n, source, sessionState(cfg, n), accountInfo(ctx, store, n))
@@ -199,7 +223,11 @@ func runStatus(ctx context.Context, cfg config) error {
 		return err
 	}
 	defer store.Close()
-	helpers, err := allHelpers(ctx, cfg, store)
+	helpers, err := helperRole.all(ctx, cfg, store)
+	if err != nil {
+		return err
+	}
+	backups, err := backupRole.all(ctx, cfg, store)
 	if err != nil {
 		return err
 	}
@@ -236,7 +264,7 @@ func runStatus(ctx context.Context, cfg config) error {
 	for _, n := range helpers {
 		row(n, "yordamchi")
 	}
-	for _, n := range cfg.BackupAccounts {
+	for _, n := range backups {
 		row(n, "zaxira")
 	}
 	if err := w.Flush(); err != nil {

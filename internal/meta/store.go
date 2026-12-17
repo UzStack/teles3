@@ -951,8 +951,9 @@ func (s *Store) Promote(ctx context.Context, account string) (missing int, err e
 		if _, err := tx.Exec("UPDATE replicas SET primary_msg = -primary_msg WHERE account != ?", account); err != nil {
 			return err
 		}
-		// Document ids are per message; the reader fetches them again for the new message.
-		if _, err := tx.Exec(`UPDATE blobs SET ref = json_object('m', (SELECT r.msg_id FROM replicas r WHERE r.account = ? AND r.primary_msg = json_extract(blobs.ref, '$.m')))
+		// Document ids are per message; the reader fetches them again for the
+		// new message. Other fields (photo size, imported) describe the file.
+		if _, err := tx.Exec(`UPDATE blobs SET ref = json_remove(json_set(ref, '$.m', (SELECT r.msg_id FROM replicas r WHERE r.account = ? AND r.primary_msg = json_extract(blobs.ref, '$.m'))), '$.i', '$.h', '$.r')
 			WHERE EXISTS (SELECT 1 FROM replicas r WHERE r.account = ? AND r.primary_msg = json_extract(blobs.ref, '$.m'))`, account, account); err != nil {
 			return err
 		}

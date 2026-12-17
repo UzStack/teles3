@@ -111,17 +111,33 @@ func Setup(ctx context.Context, accounts map[string]*Account, roles Roles, m *me
 			return nil, err
 		}
 	}
+	// Every account keeps its own copy of every file, so losing the storage
+	// channel or any one account loses nothing. Backup accounts do only that.
 	var backups []Backup
+	replicate := func(name string, src Member) error {
+		replica, err := replicaChannel(ctx, src.Account, roles.BackupTitle, m, log)
+		if err != nil {
+			return fmt.Errorf("account %s: %w", name, err)
+		}
+		backups = append(backups, Backup{Name: name, Storage: src, Replica: Member{Account: src.Account, Channel: replica}})
+		return nil
+	}
+	if err := replicate(roles.Primary, primary); err != nil {
+		return nil, err
+	}
+	for i, name := range roles.Helpers {
+		if err := replicate(name, helpers[i]); err != nil {
+			return nil, err
+		}
+	}
 	for _, name := range roles.Backups {
 		src, err := join(name)
 		if err != nil {
 			return nil, err
 		}
-		replica, err := replicaChannel(ctx, accounts[name], roles.BackupTitle, m, log)
-		if err != nil {
+		if err := replicate(name, src); err != nil {
 			return nil, err
 		}
-		backups = append(backups, Backup{Name: name, Storage: src, Replica: Member{Account: accounts[name], Channel: replica}})
 	}
 	return NewStore(primary, helpers, backups, m, opts), nil
 }
@@ -147,7 +163,7 @@ func storageChannel(ctx context.Context, acc *Account, title string, m *meta.Sto
 	return ch, saveSetting(ctx, m, "tg_channel", ch)
 }
 
-// replicaChannel finds or creates a backup account's own channel. A channel
+// replicaChannel finds or creates an account's own backup channel. A channel
 // found by title is reused: copies already in it are simply not tracked and
 // new ones are made.
 func replicaChannel(ctx context.Context, acc *Account, title string, m *meta.Store, log *slog.Logger) (Channel, error) {
