@@ -13,6 +13,9 @@ import (
 	"teles3/internal/telegram"
 )
 
+// backupAtKey records when the last metadata backup reached Telegram.
+const backupAtKey = "backup_at"
+
 // backuper keeps a snapshot of the metadata database pinned in the storage
 // channel and in every backup channel: without it the blobs in Telegram
 // cannot be put back together.
@@ -63,7 +66,10 @@ func (b *backuper) backupIfChanged(ctx context.Context) error {
 	if err := b.tg.UploadBackup(ctx, path); err != nil {
 		return err
 	}
-	// Recording the backup messages is itself a change; it must not cause another backup.
+	if err := b.store.SetSetting(ctx, backupAtKey, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return err
+	}
+	// Recording the backup is itself a change; it must not cause another backup.
 	b.lastChanges = b.store.Changes()
 	b.log.Info("metadata backed up to telegram")
 	return nil

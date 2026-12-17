@@ -1042,3 +1042,43 @@ func (s *Store) DeleteImported(ctx context.Context, msgIDs []int) ([]string, err
 	})
 	return deleted, err
 }
+
+// BucketStats is the size of one bucket.
+type BucketStats struct {
+	Name    string
+	Objects int64
+	Bytes   int64
+}
+
+// Stats summarizes what the database holds.
+type Stats struct {
+	Buckets    []BucketStats
+	Blobs      int64 // live blobs, i.e. Telegram messages in use
+	Garbage    int64 // blobs waiting to be deleted from Telegram
+	Incomplete int64 // multipart uploads never completed or aborted
+}
+
+func (s *Store) Stats(ctx context.Context) (Stats, error) {
+	var st Stats
+	rows, err := s.db.QueryContext(ctx, `SELECT b.name, COUNT(o.key), COALESCE(SUM(o.size), 0)
+		FROM buckets b LEFT JOIN objects o ON o.bucket = b.name GROUP BY b.name ORDER BY b.name`)
+	if err != nil {
+		return st, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var b BucketStats
+		if err := rows.Scan(&b.Name, &b.Objects, &b.Bytes); err != nil {
+			return st, err
+		}
+		st.Buckets = append(st.Buckets, b)
+	}
+	if err := rows.Err(); err != nil {
+		return st, err
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM blobs WHERE refcount > 0),
+		(SELECT COUNT(*) FROM blobs WHERE refcount <= 0),
+		(SELECT COUNT(*) FROM uploads)`).Scan(&st.Blobs, &st.Garbage, &st.Incomplete)
+	return st, err
+}

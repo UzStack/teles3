@@ -58,7 +58,7 @@ Barcha sozlamalar muhit o'zgaruvchilari orqali beriladi. Namuna fayl: [`deploy/t
 | `TELES3_DATA_DIR` | `~/.local/share/teles3` | Sessiyalar va `meta.db` |
 | `TELES3_REGION` | `us-east-1` | S3 region nomi |
 | `TELES3_PRIMARY_ACCOUNT` | `main` | Kanal egasi, yuklashni bajaradi |
-| `TELES3_HELPER_ACCOUNTS` | — | Vergul bilan: yuklash va yuklab olishga yordam beruvchi akkauntlar |
+| `TELES3_HELPER_ACCOUNTS` | — | Vergul bilan: yuklash va yuklab olishga yordam beruvchi akkauntlar. Qulayrog'i: `teles3 helper add` |
 | `TELES3_BACKUP_ACCOUNTS` | — | Vergul bilan: har bir faylning nusxasini saqlovchi akkauntlar |
 | `TELES3_CHANNEL_TITLE` | `TeleS3 Storage` | Asosiy kanal nomi |
 | `TELES3_BACKUP_CHANNEL_TITLE` | `TeleS3 Backup` | Zaxira kanallari nomi |
@@ -101,6 +101,49 @@ Birinchi ishga tushishda:
 - har bir zaxira akkauntda o'zining `TeleS3 Backup` kanali yaratiladi.
 
 systemd bilan: [`deploy/teles3.service`](deploy/teles3.service).
+
+## Boshqaruv buyruqlari
+
+Serverda [`deploy/teles3-admin.sh`](deploy/teles3-admin.sh) ni `/usr/local/sbin/teles3` ga
+o'rnating: shunda root shell'dan yozilgan `teles3 ...` buyruqlari xizmat foydalanuvchisi nomidan,
+`/etc/teles3/teles3.env` sozlamalari bilan ishlaydi.
+
+```bash
+teles3 status                     # server, akkauntlar, bucketlar, ochiq joylar, oxirgi zaxira
+teles3 helper                     # yordamchi akkauntlar
+teles3 helper add helper2         # qo'shish (sessiya bo'lmasa, shu yerning o'zida login)
+teles3 helper rm helper2          # olib tashlash (uning fayllari o'qilaveradi)
+systemctl restart teles3          # helper o'zgarishlari restartdan keyin kuchga kiradi
+```
+
+## Ochiq (public) fayllar
+
+Bucket, papka yoki faylni ochiq qilsangiz, u **havolasiz, muddatsiz** o'qiladi:
+`https://s3.example.uz/media/videos/kino.mp4`. Faqat o'qish ochiladi: yozish, o'chirish va
+boshqa bucketlar yopiqligicha qoladi. Restart kerak emas.
+
+Kompyuterdan `mc` bilan:
+
+```bash
+mc anonymous set download teles3/media/videos/   # papka (oxiridagi / muhim)
+mc anonymous set download teles3/media/kino.mp4  # bitta fayl
+mc anonymous set download teles3/media           # butun bucket
+mc anonymous set none teles3/media/videos/       # yopish
+mc anonymous list teles3/media                   # nimalar ochiq
+mc anonymous links --recursive teles3/media      # ochiq fayllar havolalari
+```
+
+Yoki serverda xuddi shu narsani `teles3` bilan (ikkalasi bitta qoidani o'zgartiradi):
+
+```bash
+teles3 public add media/videos/
+teles3 public rm media/videos/
+teles3 public                     # ro'yxat
+```
+
+`mc anonymous set upload|public` rad etiladi: anonim yozish har kimga akkauntingizni to'ldirish
+imkonini berardi. Ochiq fayllarning barcha trafigi Telegram akkauntlaringiz orqali o'tadi:
+juda ko'p tomoshabin bo'lsa sekinlashadi. Faqat tarqatishga huquqingiz bor fayllarni oching.
 
 ## 5. Ulanish
 
@@ -162,7 +205,7 @@ yangi kanalga keyingi ishga tushishda avtomatik qo'shiladi.
 ## Qo'llanadigan S3 amallari
 
 - **Bucket:** Create, Delete, Head, List, GetBucketLocation, GetBucketVersioning (o'chiq),
-  GetBucketAcl. CORS, policy, lifecycle, encryption, website, tagging va boshqalar uchun
+  GetBucketAcl, Get/Put/DeleteBucketPolicy (faqat anonim o'qish). CORS, lifecycle, encryption, website, tagging va boshqalar uchun
   GET so'rovi "sozlanmagan" deb javob beradi.
 - **Obyekt:** Put, Get (Range, `partNumber`, `If-*` shartlari, `response-*` almashtirishlar),
   Head, Delete, DeleteObjects, Copy (qayta yuklamasdan), Get/Put/Delete tagging, GetObjectAcl,
@@ -173,7 +216,7 @@ yangi kanalga keyingi ishga tushishda avtomatik qo'shiladi.
 - **Autentifikatsiya:** SigV4 (header, presigned URL, `aws-chunked` signed/unsigned, trailer
   checksum'lar), SigV2 (header va presigned). Checksum'lar: CRC32, CRC32C, CRC64NVME, SHA1, SHA256.
 
-**Qo'llanmaydi:** versioning, Object Lock, bucket policy va boshqa foydalanuvchilarga ACL
+**Qo'llanmaydi:** versioning, Object Lock, anonim yozish va boshqa foydalanuvchilarga ACL
 (server bitta kalit juftligi bilan ishlaydi), lifecycle, replication, SSE-KMS/SSE-C, S3 Select.
 Bunday so'rovlarga `NotImplemented` qaytadi.
 

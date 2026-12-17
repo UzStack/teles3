@@ -34,6 +34,13 @@ Buyruqlar:
   teles3 restore [-from nom] [-force]
                                   Metadata bazasini Telegram'dagi zaxiradan tiklash
   teles3 promote nom              Asosiy akkaunt yo'qolganda zaxira akkauntni asosiy qilish
+  teles3 status                   Server, akkauntlar, bucketlar va zaxira holati
+  teles3 public [ls]              Ochiq (havolasiz o'qiladigan) joylar
+  teles3 public add bucket[/yo'l] Bucket, papka (oxiri /) yoki faylni ochiq qilish
+  teles3 public rm bucket[/yo'l]  Ochiqlikni olib tashlash
+  teles3 helper [ls]              Yordamchi akkauntlar
+  teles3 helper add nom           Yordamchi akkaunt qo'shish (kerak bo'lsa login qiladi)
+  teles3 helper rm nom            Yordamchi akkauntni olib tashlash
 
 Sozlamalar TELES3_* muhit o'zgaruvchilari orqali beriladi (README.md ga qarang).
 `
@@ -68,6 +75,12 @@ func main() {
 		err = runRestore(ctx, cfg, args)
 	case "promote":
 		err = runPromote(ctx, cfg, args)
+	case "status":
+		err = runStatus(ctx, cfg)
+	case "public":
+		err = runPublic(ctx, cfg, args)
+	case "helper":
+		err = runHelper(ctx, cfg, args)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return
@@ -272,6 +285,9 @@ func runServe(ctx context.Context, cfg config, log *slog.Logger) error {
 		return fmt.Errorf("TELES3_CHUNK_SIZE_MB is larger than a Telegram document can be")
 	}
 	roles := cfg.roles()
+	if roles.Helpers, err = allHelpers(ctx, cfg, store); err != nil {
+		return err
+	}
 	if err := roles.Validate(); err != nil {
 		return err
 	}
@@ -291,6 +307,9 @@ func runServe(ctx context.Context, cfg config, log *slog.Logger) error {
 		return err
 	}
 	log.Info("telegram ready", "primary", roles.Primary, "helpers", roles.Helpers, "backups", roles.Backups)
+	if err := recordAccounts(ctx, store, accounts); err != nil {
+		log.Warn("record account names", "err", err)
+	}
 
 	bk := &backuper{store: store, tg: tgStore, dir: cfg.DataDir, log: log}
 	go runGC(ctx, store, tgStore, log)

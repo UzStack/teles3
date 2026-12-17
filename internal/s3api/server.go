@@ -123,12 +123,13 @@ func errCode(e *APIError) string {
 }
 
 func (s *Server) serve(rq *request) *APIError {
-	sig, err := s.auth.verify(rq.r, rq.q)
-	if err != nil {
-		return err
+	sig, authErr := s.auth.verify(rq.r, rq.q)
+	rq.bucket, rq.key = s.route(rq.r)
+	// An unsigned read goes through when the bucket's policy makes it public.
+	if authErr != nil && (authErr != errAccessDenied || !s.anonymousAllowed(rq)) {
+		return authErr
 	}
 	rq.sig = sig
-	rq.bucket, rq.key = s.route(rq.r)
 	if rq.bucket != "" && !ValidBucketName(rq.bucket) {
 		if rq.r.Method == http.MethodPut && rq.key == "" {
 			return errInvalidBucketName
@@ -183,7 +184,6 @@ func methodNotAllowed(*Server, *request) *APIError { return errMethodNotAllowed 
 // configure: reads report "not configured", writes are refused.
 var unsupportedBucketConfig = map[string]*APIError{
 	"cors":              errNoSuchCORS,
-	"policy":            errNoSuchPolicy,
 	"lifecycle":         errNoSuchLifecycle,
 	"encryption":        errNoSuchEncryption,
 	"website":           errNoSuchWebsite,
@@ -206,6 +206,17 @@ func (s *Server) pickBucket(rq *request, m string) handlerFunc {
 		default:
 			return nil
 		}
+	}
+	if rq.has("policy") {
+		switch m {
+		case http.MethodGet:
+			return withBucket((*Server).getBucketPolicy)
+		case http.MethodPut:
+			return withBucket((*Server).putBucketPolicy)
+		case http.MethodDelete:
+			return withBucket((*Server).deleteBucketPolicy)
+		}
+		return nil
 	}
 	switch m {
 	case http.MethodGet:
