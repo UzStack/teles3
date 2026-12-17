@@ -200,8 +200,26 @@ Brauzerdan yuklash uchun `TELES3_CORS_ORIGINS` ga sayt manzilini yozing.
 - **O'chirish ikki tomonlama:** Telegram'da xabarni o'chirsangiz, obyekt S3'dan o'chadi; S3'dan o'chirsangiz, xabar kanaldan o'chadi.
 - **ETag** faylning MD5 emas, Telegram fayl ID'sidan olingan: faylni yuklamasdan MD5 ni bilib bo'lmaydi.
 - **Chegara:** Telegram ilovasidan bitta fayl 2 GB (Premium 4 GB).
-- **`stat` buyrug'i:** kanaldagi istalgan faylga reply qilib `stat` deb yozing. Dastur S3'dagi joyi, hajmi, turi, sanasi, metadatasi va (ochiq bo'lsa) public havolasi bilan javob beradi.
 - Server o'chiq paytda tashlangan fayllar ishga tushganda qo'shiladi. Dasturning o'z xabarlari (`blob-*.bin`, `teles3-meta-*.db`) e'tiborga olinmaydi, bu nomlarni o'zingiz ishlatmang.
+
+## Kanal buyruqlari
+
+"TeleS3 Storage" kanalida mc uslubidagi buyruqlar ishlaydi. Faylga **reply** qilib yozilsa buyruq o'sha
+faylga qo'llanadi, aks holda yo'l yoziladi (`bucket/papka/fayl`, bo'shliqli nomlar qo'shtirnoqda).
+Javob shu xabarga reply bo'lib keladi. To'liq ro'yxat: `help`.
+
+| Buyruq | Misol |
+|---|---|
+| `stat` | reply: `stat` · `stat inbox/kino.mp4` |
+| `ls`, `du` | `ls` · `ls inbox/` · `du anime/` |
+| `share download` | reply: `share download 24h` (sukut 7 kun) |
+| `share upload` | `share upload tgtest/yangi.mp4` (PUT havola) |
+| `public`, `private` | reply: `public` · `public media/videos/` · `anonymous set download\|none ...` · `anonymous list` |
+| `cp`, `mv` | reply: `cp media/videos/` · `mv -r inbox/eski/ media/arxiv/` (qayta yuklamasdan) |
+| `rm` | reply: `rm` · `rm -r --force inbox/eski/` |
+| `mb`, `rb` | `mb media` · `rb media` · `rb --force media` |
+
+Kanalga faqat siz va yordamchi akkauntlar yoza oladi, shuning uchun buyruqlar ham faqat sizdan qabul qilinadi.
 
 ## Zaxira va tiklash
 

@@ -55,21 +55,35 @@ func TestPostedFile(t *testing.T) {
 	}
 }
 
-func TestStatTarget(t *testing.T) {
+func TestCommandText(t *testing.T) {
 	reply := &tg.MessageReplyHeader{ReplyToMsgID: 42}
-	if id, ok := statTarget(&tg.Message{Message: " Stat ", ReplyTo: reply}); !ok || id != 42 {
-		t.Fatalf("stat reply: %d %v", id, ok)
+	if text, to, ok := commandText(&tg.Message{Message: "stat", ReplyTo: reply}); !ok || to != 42 || text != "stat" {
+		t.Fatalf("reply command: %q %d %v", text, to, ok)
 	}
-	if _, ok := statTarget(&tg.Message{Message: "/stat", ReplyTo: reply}); !ok {
-		t.Fatal("/stat not recognized")
+	if _, to, ok := commandText(&tg.Message{Message: "ls inbox/"}); !ok || to != 0 {
+		t.Fatal("plain command not passed on")
 	}
-	if _, ok := statTarget(&tg.Message{Message: "stat"}); ok {
-		t.Fatal("stat without a reply accepted")
-	}
-	if _, ok := statTarget(&tg.Message{Message: "statistics", ReplyTo: reply}); ok {
-		t.Fatal("other text accepted")
-	}
-	if _, ok := statTarget(&tg.Message{Message: "stat", ReplyTo: reply, Media: &tg.MessageMediaDocument{}}); ok {
+	if _, _, ok := commandText(&tg.Message{Message: "stat", Media: &tg.MessageMediaDocument{}}); ok {
 		t.Fatal("a file captioned stat is not a command")
+	}
+	if _, _, ok := commandText(&tg.Message{Message: "  "}); ok {
+		t.Fatal("blank text passed on")
+	}
+}
+
+func TestStyledText(t *testing.T) {
+	text, entities := styledText("<b>📄 inbox/a.mp4</b>\nHajmi: <code>1 KiB</code>")
+	if text != "📄 inbox/a.mp4\nHajmi: 1 KiB" || len(entities) != 2 {
+		t.Fatalf("got %q with %d entities", text, len(entities))
+	}
+	if text, entities := styledText("<b>unclosed"); text == "" || entities != nil && len(entities) > 1 {
+		t.Fatalf("broken html: %q %v", text, entities)
+	}
+}
+
+func TestStyledTextKeepsEscapes(t *testing.T) {
+	text, _ := styledText(`<b>o&#39;zbek &amp; &lt;a&gt;</b> <code>curl -T f &#34;https://x.uz/?a=1&amp;b=2&#34;</code>`)
+	if text != `o'zbek & <a> curl -T f "https://x.uz/?a=1&b=2"` {
+		t.Fatalf("got %q", text)
 	}
 }

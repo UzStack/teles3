@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gotd/td/telegram/message/entity"
+	"github.com/gotd/td/telegram/message/html"
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
 
@@ -35,9 +37,11 @@ type InboxOptions struct {
 	// Bucket receives every file posted or forwarded to the channel; empty
 	// leaves posted files alone.
 	Bucket string
-	// Describe answers a "stat" reply to a message: what S3 objects hold its
-	// file. Nil turns the command off.
-	Describe func(ctx context.Context, msgID int) (string, error)
+	// Command answers a text message posted to the channel; replyTo is the
+	// message it replies to, or 0. The answer is Telegram HTML (b, i, code,
+	// pre, a, blockquote). ok false means it is not a command and gets no
+	// answer. Nil turns commands off.
+	Command func(ctx context.Context, text string, replyTo int) (answer string, ok bool)
 }
 
 // RunInbox watches the storage channel. With a bucket, every file posted by
@@ -141,8 +145,12 @@ func (s *Store) applyInbox(ctx context.Context, opts InboxOptions, msgs []tg.Mes
 		if !ok {
 			continue
 		}
-		if target, ok := statTarget(msg); ok && opts.Describe != nil {
-			s.answerStat(ctx, opts.Describe, msg.ID, target)
+		if text, replyTo, ok := commandText(msg); ok {
+			if opts.Command != nil {
+				if answer, ok := opts.Command(ctx, text, replyTo); ok {
+					s.answer(ctx, msg.ID, answer)
+				}
+			}
 			continue
 		}
 		if opts.Bucket == "" {
@@ -305,45 +313,56 @@ func numberedKeys(name string) func(int) string {
 	}
 }
 
-// statTarget is the message a "stat" reply asks about.
-func statTarget(msg *tg.Message) (int, bool) {
-	if msg.Media != nil {
-		return 0, false
+// commandText is the text of a message that may be a command: text alone,
+// as a file's caption describes the file.
+func commandText(msg *tg.Message) (text string, replyTo int, ok bool) {
+	if msg.Media != nil || strings.TrimSpace(msg.Message) == "" {
+		return "", 0, false
 	}
-	cmd := strings.ToLower(strings.TrimSpace(msg.Message))
-	if cmd != "stat" && cmd != "/stat" {
-		return 0, false
+	if reply, ok := msg.ReplyTo.(*tg.MessageReplyHeader); ok {
+		replyTo = reply.ReplyToMsgID
 	}
-	reply, ok := msg.ReplyTo.(*tg.MessageReplyHeader)
-	if !ok || reply.ReplyToMsgID == 0 {
-		return 0, false
-	}
-	return reply.ReplyToMsgID, true
+	return msg.Message, replyTo, true
 }
 
 // maxMessageLen is Telegram's limit on a text message.
 const maxMessageLen = 4096
 
-// answerStat replies to the command. A failure is only logged: a lost answer
-// must not stop the channel position from moving on.
-func (s *Store) answerStat(ctx context.Context, describe func(context.Context, int) (string, error), cmdID, target int) {
-	text, err := describe(ctx, target)
-	if err != nil {
-		s.log.Error("describe message", "msg", target, "err", err)
-		text = "Ma'lumotni olib bo'lmadi: " + err.Error()
-	}
-	if r := []rune(text); len(r) > maxMessageLen {
-		text = string(r[:maxMessageLen-1]) + "…"
-	}
-	_, err = s.primary.Account.API.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
+// answer replies to a command with formatted text. A failure is only
+// logged: a lost answer must not stop the channel position from moving on.
+func (s *Store) answer(ctx context.Context, cmdID int, htmlText string) {
+	text, entities := styledText(htmlText)
+	_, err := s.primary.Account.API.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
 		Silent:    true,
 		NoWebpage: true,
 		Peer:      s.primary.Channel.peer(),
 		ReplyTo:   &tg.InputReplyToMessage{ReplyToMsgID: cmdID},
 		Message:   text,
+		Entities:  entities,
 		RandomID:  randomInt64(),
 	})
 	if err != nil {
-		s.log.Error("answer stat", "msg", target, "err", err)
+		s.log.Error("answer channel command", "msg", cmdID, "err", err)
 	}
+}
+
+// styledText turns Telegram HTML into text and entities, cut to the message
+// limit. HTML that does not parse is sent as it is rather than lost.
+func styledText(htmlText string) (string, []tg.MessageEntityClass) {
+	var b entity.Builder
+	if err := html.HTML(strings.NewReader(htmlText), &b, html.Options{}); err != nil {
+		return truncate(htmlText), nil
+	}
+	text, entities := b.Complete()
+	if len([]rune(text)) > maxMessageLen {
+		return truncate(text), nil // entities would point past the cut
+	}
+	return text, entities
+}
+
+func truncate(text string) string {
+	if r := []rune(text); len(r) > maxMessageLen {
+		return string(r[:maxMessageLen-1]) + "…"
+	}
+	return text
 }
