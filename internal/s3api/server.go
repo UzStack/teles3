@@ -80,11 +80,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apiError, rq.id)
 	}
 	level := slog.LevelDebug
-	if apiError != nil && apiError.Status >= 500 {
+	switch {
+	case apiError == nil:
+	case apiError.Status >= 500:
 		level = slog.LevelError
+	case rejectedBody(apiError):
+		// The client's upload failed here (bad checksum, short body): it may
+		// abort a long multipart upload, so the reason must be in the log.
+		level = slog.LevelWarn
 	}
-	s.log.Log(r.Context(), level, "request", "id", rq.id, "method", r.Method, "path", r.URL.Path,
-		"query", r.URL.RawQuery, "error", errCode(apiError), "duration", time.Since(start))
+	args := []any{"id", rq.id, "method", r.Method, "path", r.URL.Path,
+		"query", r.URL.RawQuery, "error", errCode(apiError), "duration", time.Since(start)}
+	if level == slog.LevelWarn {
+		args = append(args, "message", apiError.Message, "length", r.ContentLength)
+	}
+	s.log.Log(r.Context(), level, "request", args...)
 }
 
 // applyCORS adds CORS headers when the request's origin is allowed.
@@ -456,4 +466,13 @@ func newID(n int) string {
 		panic(err) // crypto/rand does not fail on Linux
 	}
 	return strings.ToUpper(hex.EncodeToString(b))
+}
+
+// rejectedBody tells whether a request failed on the data it sent.
+func rejectedBody(e *APIError) bool {
+	switch e.Code {
+	case "BadDigest", "XAmzContentSHA256Mismatch", "IncompleteBody", "InvalidDigest", "EntityTooLarge", "EntityTooSmall", "InvalidPart", "InvalidPartOrder":
+		return true
+	}
+	return false
 }

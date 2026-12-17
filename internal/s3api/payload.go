@@ -248,6 +248,13 @@ func drainLimited(r io.Reader, limit int64) ([]byte, error) {
 
 // readBody reads a small XML request body, decoding aws-chunked if used.
 func readBody(rq *request, limit int64) ([]byte, *APIError) {
+	return readBodyChecksum(rq, limit, true)
+}
+
+// readBodyChecksum reads a small body; bodyChecksum false means the
+// x-amz-checksum-* headers describe something else than this body, as on
+// CompleteMultipartUpload, where they are the whole object's checksum.
+func readBodyChecksum(rq *request, limit int64, bodyChecksum bool) ([]byte, *APIError) {
 	p, apiError := openPayload(rq)
 	if apiError != nil {
 		// Bodies of configuration calls may come without a length.
@@ -262,6 +269,9 @@ func readBody(rq *request, limit int64) ([]byte, *APIError) {
 	}
 	if p.size > limit {
 		return nil, errMalformedXML
+	}
+	if !bodyChecksum {
+		p.checksum = nil
 	}
 	b := make([]byte, p.size)
 	if _, err := io.ReadFull(p.reader, b); err != nil {

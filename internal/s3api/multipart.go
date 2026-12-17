@@ -169,7 +169,8 @@ func (s *Server) completeMultipartUpload(rq *request) *APIError {
 	if apiError != nil {
 		return apiError
 	}
-	body, apiError := readBody(rq, 4<<20)
+	// mc and newer SDKs send the full object's CRC here: not the XML's.
+	body, apiError := readBodyChecksum(rq, 4<<20, false)
 	if apiError != nil {
 		return apiError
 	}
