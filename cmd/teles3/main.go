@@ -338,7 +338,9 @@ func runServe(ctx context.Context, cfg config, log *slog.Logger) error {
 	}
 	err = serveHTTP(ctx, cfg, log, s3api.New(serverConfig(cfg, log), store, tgStore))
 
-	finalCtx, cancel := context.WithTimeout(runCtx, 5*time.Minute)
+	// The database stays on disk, so a slow Telegram (a flood wait on a pin)
+	// must not hold a restart for minutes.
+	finalCtx, cancel := context.WithTimeout(runCtx, time.Minute)
 	defer cancel()
 	if berr := bk.backupIfChanged(finalCtx); berr != nil {
 		log.Error("final metadata backup failed", "err", berr)
