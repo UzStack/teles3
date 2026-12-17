@@ -1120,3 +1120,23 @@ func (s *Store) ObjectsByMessage(ctx context.Context, msgID int) ([]Object, erro
 	}
 	return out, nil
 }
+
+// ReplicaCounts tells how many live blobs each account holds a copy of.
+func (s *Store) ReplicaCounts(ctx context.Context) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.account, COUNT(*) FROM replicas r
+		JOIN blobs b ON json_extract(b.ref, '$.m') = r.primary_msg WHERE b.refcount > 0 GROUP BY r.account`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var name string
+		var n int64
+		if err := rows.Scan(&name, &n); err != nil {
+			return nil, err
+		}
+		out[name] = n
+	}
+	return out, rows.Err()
+}

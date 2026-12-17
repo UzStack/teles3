@@ -239,6 +239,10 @@ func runStatus(ctx context.Context, cfg config) error {
 	if err != nil {
 		return err
 	}
+	copies, err := store.ReplicaCounts(ctx)
+	if err != nil {
+		return err
+	}
 
 	fmt.Printf("Server:      %s\n", serverState(ctx, cfg))
 	fmt.Printf("Manzil:      %s\n", cfg.endpoint())
@@ -256,9 +260,9 @@ func runStatus(ctx context.Context, cfg config) error {
 	fmt.Printf("Inbox:       %s\n\n", inbox)
 
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "AKKAUNT\tVAZIFA\tSESSIYA\tKIM")
+	fmt.Fprintln(w, "AKKAUNT\tVAZIFA\tSESSIYA\tZAXIRA KANALI\tKIM")
 	row := func(name, role string) {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", name, role, sessionState(cfg, name), accountInfo(ctx, store, name))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d/%d\t%s\n", name, role, sessionState(cfg, name), copies[name], stats.Blobs, accountInfo(ctx, store, name))
 	}
 	row(cfg.PrimaryAccount, "asosiy")
 	for _, n := range helpers {
