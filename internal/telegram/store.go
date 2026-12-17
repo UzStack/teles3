@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/gotd/td/telegram/downloader/fileref"
 	"github.com/gotd/td/telegram/uploader"
@@ -94,7 +95,9 @@ type source struct {
 func NewStore(primary Member, helpers []Member, backups []Backup, m *meta.Store, opts StoreOptions) *Store {
 	readers := append([]Member{primary}, helpers...)
 	if opts.DownloadWindows <= 0 {
-		opts.DownloadWindows = min(4*(len(readers)+len(backups)), 16)
+		// Measured: more windows per account keep its share of a read flowing
+		// while a slower account holds one up; past ~24 it got slower again.
+		opts.DownloadWindows = min(12*(len(readers)+len(backups)), 24)
 	}
 	if opts.MaxUploads <= 0 {
 		opts.MaxUploads = 4
@@ -350,9 +353,31 @@ func (s *Store) ReadRange(ctx context.Context, rawRef string, blobSize, offset, 
 		return fmt.Errorf("bad telegram blob ref: %w", err)
 	}
 	srcs := s.sources(ctx, r)
-	return streamWindows(ctx, offset, length, s.opts.DownloadWindows, w, func(ctx context.Context, turn int, ws, n int64) ([]byte, error) {
-		return s.fetchWindow(ctx, srcs, turn, r, blobSize, ws, n)
+	slots := sourceSlots(len(srcs), s.opts.DownloadWindows)
+	return streamWindows(ctx, offset, length, s.opts.DownloadWindows, w, func(ctx context.Context, _ int, ws, n int64) ([]byte, error) {
+		var first int
+		select {
+		case first = <-slots:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		defer func() { slots <- first }()
+		return s.fetchWindow(ctx, srcs, first, r, blobSize, ws, n)
 	})
+}
+
+// sourceSlots hands out sources to windows: each source gets an equal share
+// of the windows in flight and takes the next window as soon as it finishes
+// one, so a fast account serves more of the read than a slow one.
+func sourceSlots(sources, inFlight int) chan int {
+	per := max(1, (inFlight+sources-1)/sources)
+	slots := make(chan int, sources*per)
+	for range per {
+		for i := range sources {
+			slots <- i
+		}
+	}
+	return slots
 }
 
 type fetchFunc func(ctx context.Context, turn int, offset, n int64) ([]byte, error)
@@ -406,8 +431,8 @@ func streamWindows(ctx context.Context, offset, length int64, inFlight int, w io
 	return ctx.Err()
 }
 
-// fetchWindow tries the sources starting from the window's turn, moving on
-// when one fails.
+// fetchWindow tries the sources starting from the given one, moving on when
+// one fails.
 func (s *Store) fetchWindow(ctx context.Context, srcs []source, turn int, r ref, blobSize, offset, n int64) ([]byte, error) {
 	var errs []error
 	for _, i := range sourceOrder(len(srcs), turn) {
@@ -425,8 +450,8 @@ func (s *Store) fetchWindow(ctx context.Context, srcs []source, turn int, r ref,
 	return nil, errors.Join(errs...)
 }
 
-// sourceOrder is the order sources are tried for a window: its own turn
-// first, so consecutive windows go to different accounts.
+// sourceOrder is the order sources are tried for a window: the assigned one
+// first, then the others.
 func sourceOrder(n, turn int) []int {
 	out := make([]int, n)
 	for i := range out {
@@ -457,6 +482,7 @@ func (s *Store) fetchFrom(ctx context.Context, src source, r ref, blobSize, offs
 	if err != nil {
 		return nil, err
 	}
+	start := time.Now()
 	lb := &limitBuffer{n: n}
 	lb.buf.Grow(int(n))
 	_, err = src.member.Account.Client.Download(loc).
@@ -470,6 +496,7 @@ func (s *Store) fetchFrom(ctx context.Context, src source, r ref, blobSize, offs
 	if int64(lb.buf.Len()) != n {
 		return nil, fmt.Errorf("download msg %d at %d via %s: got %d bytes, want %d", src.msg, offset, src.member.Account.Name, lb.buf.Len(), n)
 	}
+	s.log.Debug("window downloaded", "account", src.member.Account.Name, "msg", src.msg, "bytes", n, "ms", time.Since(start).Milliseconds())
 	return lb.buf.Bytes(), nil
 }
 

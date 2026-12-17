@@ -82,7 +82,10 @@ func Setup(ctx context.Context, accounts map[string]*Account, roles Roles, m *me
 			return Member{}, err
 		}
 		if ch, err = JoinByInvite(ctx, acc.API, link); err != nil {
-			return Member{}, fmt.Errorf("account %s: %w", name, err)
+			log.Warn("joining by invite link failed, adding the account directly", "account", name, "err", err)
+			if ch, err = AddMember(ctx, primaryAcc.API, storage, acc); err != nil {
+				return Member{}, fmt.Errorf("account %s: %w", name, err)
+			}
 		}
 		if ch.ID != storage.ID {
 			return Member{}, fmt.Errorf("account %s joined channel %d instead of %d", name, ch.ID, storage.ID)

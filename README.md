@@ -19,8 +19,8 @@ S3 klient ──HTTP──► teles3 serve ──MTProto──► Telegram
   Telegram'dan 4 MB'lik oynalar bilan olinadi va darhol klientga uzatiladi. Video pleyer
   istalgan joyga sakray oladi (HTTP Range). Bir nechta bo'lakdan iborat katta fayllar ham
   birlashtirishni kutmasdan ketma-ket oqim bilan beriladi.
-- Oynalar akkauntlar o'rtasida navbat bilan taqsimlanadi: 3 ta akkaunt bo'lsa, faylning
-  turli qismlari 3 ta akkauntdan parallel olinadi. Bitta akkaunt xato bersa, o'sha oyna
+- Oynalar akkauntlar o'rtasida taqsimlanadi: qaysi akkaunt bo'shasa, keyingi oynani o'sha
+  oladi, shuning uchun tez akkaunt ko'proq ishlaydi. Bitta akkaunt xato bersa, o'sha oyna
   keyingi akkauntdan olinadi.
 - Telegram har bir akkauntning yuklash tezligini cheklaydi (o'lchovda ~18 MB/s). Shuning uchun
   bo'laklar asosiy va yordamchi akkauntlar o'rtasida taqsimlab yuklanadi: 3 ta akkaunt ≈ 3 barobar.
@@ -63,7 +63,7 @@ Barcha sozlamalar muhit o'zgaruvchilari orqali beriladi. Namuna fayl: [`deploy/t
 | `TELES3_CHANNEL_TITLE` | `TeleS3 Storage` | Asosiy kanal nomi |
 | `TELES3_BACKUP_CHANNEL_TITLE` | `TeleS3 Backup` | Zaxira kanallari nomi |
 | `TELES3_CHUNK_SIZE_MB` | `512` | Bitta Telegram hujjatining eng katta hajmi (1–2000) |
-| `TELES3_DOWNLOAD_WINDOWS` | akkauntlar × 4 (≤ 16) | Bitta o'qishda parallel 4 MB oynalar soni |
+| `TELES3_DOWNLOAD_WINDOWS` | akkauntlar × 12 (≤ 24) | Bitta o'qishda parallel 4 MB oynalar soni (har biri RAM'da 4 MB) |
 | `TELES3_MAX_UPLOADS` | `4` | Har bir akkaunt bir vaqtda yuklaydigan bo'laklar |
 | `TELES3_UPLOAD_THREADS` | kutubxona sukuti | Bitta yuklashdagi parallel qismlar |
 | `TELES3_BACKUP_INTERVAL` | `10m` | Metadata zaxirasi oralig'i (`0` — o'chirish) |

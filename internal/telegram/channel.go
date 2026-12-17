@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -33,6 +34,17 @@ var errFound = errors.New("found")
 
 // FindChannel looks for a broadcast channel the account created with this title.
 func FindChannel(ctx context.Context, api *tg.Client, title string) (Channel, bool, error) {
+	return findDialogChannel(ctx, api, func(ch *tg.Channel) bool {
+		return ch.Title == title && ch.Creator && ch.Broadcast
+	})
+}
+
+// findChannelByID finds a channel the account is a member of.
+func findChannelByID(ctx context.Context, api *tg.Client, id int64) (Channel, bool, error) {
+	return findDialogChannel(ctx, api, func(ch *tg.Channel) bool { return ch.ID == id })
+}
+
+func findDialogChannel(ctx context.Context, api *tg.Client, match func(*tg.Channel) bool) (Channel, bool, error) {
 	var found Channel
 	for _, folder := range []int{0, 1} { // main list and archive
 		err := query.GetDialogs(api).FolderID(folder).BatchSize(100).ForEach(ctx, func(ctx context.Context, e dialogs.Elem) error {
@@ -41,7 +53,7 @@ func FindChannel(ctx context.Context, api *tg.Client, title string) (Channel, bo
 				return nil
 			}
 			ch, ok := e.Entities.Channel(p.ChannelID)
-			if ok && ch.Title == title && ch.Creator && ch.Broadcast {
+			if ok && match(ch) {
 				found = Channel{ID: ch.ID, AccessHash: ch.AccessHash}
 				return errFound
 			}
@@ -242,4 +254,72 @@ func GrantPosting(ctx context.Context, owner *tg.Client, c Channel, userIDs []in
 		return fmt.Errorf("%d account(s) are not members of the storage channel", len(want))
 	}
 	return nil
+}
+
+// AddMember makes the owner add the account to the channel directly. It is
+// the way in for accounts Telegram does not let join by invite link, which
+// it reports as INVITE_HASH_EXPIRED. The owner finds the account by its phone
+// number and, unless it already was one, drops it from its contacts again.
+func AddMember(ctx context.Context, owner *tg.Client, c Channel, member *Account) (Channel, error) {
+	known, err := isContact(ctx, owner, member.User.ID)
+	if err != nil {
+		return Channel{}, err
+	}
+	res, err := owner.ContactsImportContacts(ctx, []tg.InputPhoneContact{{
+		ClientID: randomInt64(), Phone: member.User.Phone, FirstName: "teles3 " + member.Name,
+	}})
+	if err != nil {
+		return Channel{}, fmt.Errorf("find account by phone: %w", err)
+	}
+	var user *tg.User
+	for _, u := range res.Users {
+		if u, ok := u.(*tg.User); ok && u.ID == member.User.ID {
+			user = u
+		}
+	}
+	if user == nil {
+		return Channel{}, errors.New("the account cannot be found by its phone number; allow it in its privacy settings")
+	}
+	if !known {
+		defer func() {
+			if _, err := owner.ContactsDeleteContacts(context.WithoutCancel(ctx), []tg.InputUserClass{user.AsInput()}); err != nil {
+				slog.Warn("remove temporary contact", "account", member.Name, "err", err)
+			}
+		}()
+	}
+	if _, err := owner.ChannelsInviteToChannel(ctx, &tg.ChannelsInviteToChannelRequest{
+		Channel: c.input(), Users: []tg.InputUserClass{user.AsInput()},
+	}); err != nil {
+		return Channel{}, fmt.Errorf("add account to channel: %w", err)
+	}
+	// The new member's dialog list catches up with the invite after a moment.
+	for range 10 {
+		ch, ok, err := findChannelByID(ctx, member.API, c.ID)
+		if err != nil || ok {
+			return ch, err
+		}
+		select {
+		case <-ctx.Done():
+			return Channel{}, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return Channel{}, errors.New("account was added but does not see the channel")
+}
+
+func isContact(ctx context.Context, api *tg.Client, userID int64) (bool, error) {
+	res, err := api.ContactsGetContacts(ctx, 0)
+	if err != nil {
+		return false, fmt.Errorf("list contacts: %w", err)
+	}
+	list, ok := res.(*tg.ContactsContacts)
+	if !ok {
+		return false, nil
+	}
+	for _, c := range list.Contacts {
+		if c.UserID == userID {
+			return true, nil
+		}
+	}
+	return false, nil
 }

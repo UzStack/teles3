@@ -90,3 +90,14 @@ func TestAcquireUploaderSpreadsLoad(t *testing.T) {
 		t.Fatalf("picked %d after account 1 freed up, want 1", i)
 	}
 }
+
+func TestSourceSlotsShareWindows(t *testing.T) {
+	slots := sourceSlots(3, 8)
+	count := map[int]int{}
+	for len(slots) > 0 {
+		count[<-slots]++
+	}
+	if count[0] != 3 || count[1] != 3 || count[2] != 3 {
+		t.Fatalf("slots per source %v, want 3 each", count)
+	}
+}
