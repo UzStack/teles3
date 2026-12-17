@@ -336,3 +336,10 @@ func PublicPolicy(bucket string, prefixes []string) string {
 	}
 	return string(b)
 }
+
+// PublicRead reports whether a stored policy lets anyone read the object,
+// by the same rules anonymous requests are judged by.
+func PublicRead(bucket, key, raw string) bool {
+	p, apiError := parsePolicy(bucket, []byte(raw))
+	return apiError == nil && p.allows(actionGetObject, arnPrefix+bucket+"/"+key, "")
+}

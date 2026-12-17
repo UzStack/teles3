@@ -1082,3 +1082,38 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		(SELECT COUNT(*) FROM uploads)`).Scan(&st.Blobs, &st.Garbage, &st.Incomplete)
 	return st, err
 }
+
+// ObjectsByMessage lists the objects whose data is in the given message of
+// the storage channel, with their blobs.
+func (s *Store) ObjectsByMessage(ctx context.Context, msgID int) ([]Object, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT o.bucket, o.key FROM blobs b, objects o, json_each(o.blobs) j
+		WHERE json_extract(b.ref, '$.m') = ? AND j.value = b.id ORDER BY o.bucket, o.key`, msgID)
+	if err != nil {
+		return nil, err
+	}
+	var names [][2]string
+	for rows.Next() {
+		var n [2]string
+		if err := rows.Scan(&n[0], &n[1]); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		names = append(names, n)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]Object, 0, len(names))
+	for _, n := range names {
+		obj, err := s.GetObject(ctx, n[0], n[1])
+		if errors.Is(err, ErrNotFound) {
+			continue // deleted meanwhile
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, obj)
+	}
+	return out, nil
+}

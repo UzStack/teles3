@@ -314,8 +314,8 @@ func runServe(ctx context.Context, cfg config, log *slog.Logger) error {
 	bk := &backuper{store: store, tg: tgStore, dir: cfg.DataDir, log: log}
 	go runGC(ctx, store, tgStore, log)
 	tgStore.RunReplicators(ctx)
+	tgStore.RunInbox(ctx, telegram.InboxOptions{Bucket: cfg.InboxBucket, Describe: describeMessage(cfg, store)})
 	if cfg.InboxBucket != "" {
-		tgStore.RunInbox(ctx, cfg.InboxBucket)
 		log.Info("files posted to the storage channel go to a bucket", "bucket", cfg.InboxBucket)
 	}
 	if cfg.BackupInterval > 0 {

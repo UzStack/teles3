@@ -30,14 +30,24 @@ const (
 	fallbackType = "application/octet-stream"
 )
 
-// RunInbox makes every file posted to the storage channel by hand, or
-// forwarded to it, an object of bucket. Nothing is downloaded or uploaded
+// InboxOptions says what to do with messages people post to the storage channel.
+type InboxOptions struct {
+	// Bucket receives every file posted or forwarded to the channel; empty
+	// leaves posted files alone.
+	Bucket string
+	// Describe answers a "stat" reply to a message: what S3 objects hold its
+	// file. Nil turns the command off.
+	Describe func(ctx context.Context, msgID int) (string, error)
+}
+
+// RunInbox watches the storage channel. With a bucket, every file posted by
+// hand, or forwarded, becomes an object. Nothing is downloaded or uploaded
 // again: the object points at the message, as uploaded blobs do. Deleting the
 // message deletes the object, and deleting the object deletes the message.
-func (s *Store) RunInbox(ctx context.Context, bucket string) {
+func (s *Store) RunInbox(ctx context.Context, opts InboxOptions) {
 	go func() {
 		for {
-			if err := s.inboxOnce(ctx, bucket); err != nil && ctx.Err() == nil {
+			if err := s.inboxOnce(ctx, opts); err != nil && ctx.Err() == nil {
 				s.log.Error("channel inbox", "err", err)
 			}
 			select {
@@ -52,7 +62,7 @@ func (s *Store) RunInbox(ctx context.Context, bucket string) {
 // inboxOnce applies the channel changes since the saved position. Asking for
 // the difference, rather than listening to pushed updates, also catches what
 // was posted while the server was down.
-func (s *Store) inboxOnce(ctx context.Context, bucket string) error {
+func (s *Store) inboxOnce(ctx context.Context, opts InboxOptions) error {
 	pts, err := s.inboxPts(ctx)
 	if err != nil {
 		return err
@@ -77,14 +87,14 @@ func (s *Store) inboxOnce(ctx context.Context, bucket string) error {
 		case *tg.UpdatesChannelDifferenceEmpty:
 			pts = d.Pts
 		case *tg.UpdatesChannelDifference:
-			if err := s.applyInbox(ctx, bucket, d.NewMessages, d.OtherUpdates); err != nil {
+			if err := s.applyInbox(ctx, opts, d.NewMessages, d.OtherUpdates); err != nil {
 				return err
 			}
 			pts, final = d.Pts, d.Final
 		case *tg.UpdatesChannelDifferenceTooLong:
 			// Telegram only returns the latest messages here: deletions in the gap are lost.
 			s.log.Warn("channel inbox fell too far behind; importing only the latest messages")
-			if err := s.applyInbox(ctx, bucket, d.Messages, nil); err != nil {
+			if err := s.applyInbox(ctx, opts, d.Messages, nil); err != nil {
 				return err
 			}
 			dialog, ok := d.Dialog.(*tg.Dialog)
@@ -125,13 +135,20 @@ func (s *Store) inboxPts(ctx context.Context) (int, error) {
 	return ch.Pts, s.meta.SetSetting(ctx, inboxPtsKey, strconv.Itoa(ch.Pts))
 }
 
-func (s *Store) applyInbox(ctx context.Context, bucket string, msgs []tg.MessageClass, updates []tg.UpdateClass) error {
+func (s *Store) applyInbox(ctx context.Context, opts InboxOptions, msgs []tg.MessageClass, updates []tg.UpdateClass) error {
 	for _, m := range msgs {
 		msg, ok := m.(*tg.Message)
 		if !ok {
 			continue
 		}
-		if err := s.importMessage(ctx, bucket, msg); err != nil {
+		if target, ok := statTarget(msg); ok && opts.Describe != nil {
+			s.answerStat(ctx, opts.Describe, msg.ID, target)
+			continue
+		}
+		if opts.Bucket == "" {
+			continue
+		}
+		if err := s.importMessage(ctx, opts.Bucket, msg); err != nil {
 			return fmt.Errorf("import message %d: %w", msg.ID, err)
 		}
 	}
@@ -285,5 +302,48 @@ func numberedKeys(name string) func(int) string {
 			return name
 		}
 		return fmt.Sprintf("%s (%d)%s", base, n, ext)
+	}
+}
+
+// statTarget is the message a "stat" reply asks about.
+func statTarget(msg *tg.Message) (int, bool) {
+	if msg.Media != nil {
+		return 0, false
+	}
+	cmd := strings.ToLower(strings.TrimSpace(msg.Message))
+	if cmd != "stat" && cmd != "/stat" {
+		return 0, false
+	}
+	reply, ok := msg.ReplyTo.(*tg.MessageReplyHeader)
+	if !ok || reply.ReplyToMsgID == 0 {
+		return 0, false
+	}
+	return reply.ReplyToMsgID, true
+}
+
+// maxMessageLen is Telegram's limit on a text message.
+const maxMessageLen = 4096
+
+// answerStat replies to the command. A failure is only logged: a lost answer
+// must not stop the channel position from moving on.
+func (s *Store) answerStat(ctx context.Context, describe func(context.Context, int) (string, error), cmdID, target int) {
+	text, err := describe(ctx, target)
+	if err != nil {
+		s.log.Error("describe message", "msg", target, "err", err)
+		text = "Ma'lumotni olib bo'lmadi: " + err.Error()
+	}
+	if r := []rune(text); len(r) > maxMessageLen {
+		text = string(r[:maxMessageLen-1]) + "…"
+	}
+	_, err = s.primary.Account.API.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{
+		Silent:    true,
+		NoWebpage: true,
+		Peer:      s.primary.Channel.peer(),
+		ReplyTo:   &tg.InputReplyToMessage{ReplyToMsgID: cmdID},
+		Message:   text,
+		RandomID:  randomInt64(),
+	})
+	if err != nil {
+		s.log.Error("answer stat", "msg", target, "err", err)
 	}
 }

@@ -200,6 +200,7 @@ Brauzerdan yuklash uchun `TELES3_CORS_ORIGINS` ga sayt manzilini yozing.
 - **O'chirish ikki tomonlama:** Telegram'da xabarni o'chirsangiz, obyekt S3'dan o'chadi; S3'dan o'chirsangiz, xabar kanaldan o'chadi.
 - **ETag** faylning MD5 emas, Telegram fayl ID'sidan olingan: faylni yuklamasdan MD5 ni bilib bo'lmaydi.
 - **Chegara:** Telegram ilovasidan bitta fayl 2 GB (Premium 4 GB).
+- **`stat` buyrug'i:** kanaldagi istalgan faylga reply qilib `stat` deb yozing. Dastur S3'dagi joyi, hajmi, turi, sanasi, metadatasi va (ochiq bo'lsa) public havolasi bilan javob beradi.
 - Server o'chiq paytda tashlangan fayllar ishga tushganda qo'shiladi. Dasturning o'z xabarlari (`blob-*.bin`, `teles3-meta-*.db`) e'tiborga olinmaydi, bu nomlarni o'zingiz ishlatmang.
 
 ## Zaxira va tiklash

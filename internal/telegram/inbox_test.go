@@ -54,3 +54,22 @@ func TestPostedFile(t *testing.T) {
 		t.Fatal("photo ref must read through a photo location")
 	}
 }
+
+func TestStatTarget(t *testing.T) {
+	reply := &tg.MessageReplyHeader{ReplyToMsgID: 42}
+	if id, ok := statTarget(&tg.Message{Message: " Stat ", ReplyTo: reply}); !ok || id != 42 {
+		t.Fatalf("stat reply: %d %v", id, ok)
+	}
+	if _, ok := statTarget(&tg.Message{Message: "/stat", ReplyTo: reply}); !ok {
+		t.Fatal("/stat not recognized")
+	}
+	if _, ok := statTarget(&tg.Message{Message: "stat"}); ok {
+		t.Fatal("stat without a reply accepted")
+	}
+	if _, ok := statTarget(&tg.Message{Message: "statistics", ReplyTo: reply}); ok {
+		t.Fatal("other text accepted")
+	}
+	if _, ok := statTarget(&tg.Message{Message: "stat", ReplyTo: reply, Media: &tg.MessageMediaDocument{}}); ok {
+		t.Fatal("a file captioned stat is not a command")
+	}
+}
