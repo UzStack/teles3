@@ -167,3 +167,68 @@ func blobsByIDForTest(s *Store, ids ...int64) ([]string, error) {
 	}
 	return out, nil
 }
+
+func TestImportObjectKeepsExistingAndDeletesWithMessage(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	keys := func(n int) string {
+		if n == 1 {
+			return "a.mp4"
+		}
+		return "a (" + string(rune('0'+n)) + ").mp4"
+	}
+	obj := Object{Bucket: "inbox", Size: 5, ETag: "e", ModifiedAt: time.Now()}
+	first, err := s.ImportObject(ctx, obj, `{"m":7,"in":true}`, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.ImportObject(ctx, obj, `{"m":8,"in":true}`, keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Key != "a.mp4" || second.Key != "a (2).mp4" {
+		t.Fatalf("keys %q %q", first.Key, second.Key)
+	}
+	if done, err := s.HasImport(ctx, 7); err != nil || !done {
+		t.Fatalf("HasImport(7) = %v, %v", done, err)
+	}
+	if done, _ := s.HasImport(ctx, 9); done {
+		t.Fatal("message 9 was never imported")
+	}
+	// A copy shares the blob and goes with it: its bytes are gone too.
+	if _, err := s.CopyObject(ctx, "inbox", "a.mp4", "inbox", "copy", func(*Object) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := s.DeleteImported(ctx, []int{7, 99})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deleted) != 2 {
+		t.Fatalf("deleted %v", deleted)
+	}
+	if _, err := s.GetObject(ctx, "inbox", "a.mp4"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a.mp4 still there: %v", err)
+	}
+	if _, err := s.GetObject(ctx, "inbox", "a (2).mp4"); err != nil {
+		t.Fatalf("other import removed: %v", err)
+	}
+	if refcount(t, s, first.Blobs[0].ID) != 0 {
+		t.Fatal("blob of deleted message still referenced")
+	}
+}
+
+func TestDeleteImportedIgnoresUploadedBlobs(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if err := s.CreateBucket(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := s.AddBlob(ctx, `{"m":7}`, 1)
+	if err := s.PutObject(ctx, Object{Bucket: "b", Key: "k", Size: 1, ETag: "e", ModifiedAt: time.Now(), Blobs: []Blob{b}}); err != nil {
+		t.Fatal(err)
+	}
+	// Backups may still hold an uploaded blob: losing its message is no reason to drop the object.
+	if deleted, err := s.DeleteImported(ctx, []int{7}); err != nil || len(deleted) != 0 {
+		t.Fatalf("deleted %v, %v", deleted, err)
+	}
+}

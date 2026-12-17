@@ -886,3 +886,84 @@ func (s *Store) Promote(ctx context.Context, account string) (missing int, err e
 	})
 	return missing, err
 }
+
+// ImportObject stores an object whose data is already in the backend as one
+// blob. It takes the first key from keys (keys(1), keys(2), ...) that is free,
+// so nothing already stored is replaced, and creates the bucket if needed.
+func (s *Store) ImportObject(ctx context.Context, obj Object, blobRef string, keys func(n int) string) (Object, error) {
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.Exec("INSERT INTO buckets(name, created_at) VALUES(?, ?) ON CONFLICT DO NOTHING", obj.Bucket, time.Now().UnixMilli()); err != nil {
+			return err
+		}
+		for n := 1; ; n++ {
+			obj.Key = keys(n)
+			var one int
+			err := tx.QueryRow("SELECT 1 FROM objects WHERE bucket = ? AND key = ?", obj.Bucket, obj.Key).Scan(&one)
+			if errors.Is(err, sql.ErrNoRows) {
+				break
+			}
+			if err != nil {
+				return err
+			}
+		}
+		res, err := tx.Exec("INSERT INTO blobs(ref, size, refcount) VALUES(?, ?, 1)", blobRef, obj.Size)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		obj.Blobs = []Blob{{ID: id, Ref: blobRef, Size: obj.Size}}
+		return putObject(tx, obj)
+	})
+	return obj, err
+}
+
+// HasImport reports whether the message was already imported, so a replayed
+// channel update does not store the same file twice.
+func (s *Store) HasImport(ctx context.Context, msgID int) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM blobs WHERE json_extract(ref, '$.in') = 1 AND json_extract(ref, '$.m') = ? LIMIT 1`, msgID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// DeleteImported deletes the objects made from the given imported messages,
+// whose files are gone from the backend. It returns their bucket/key names.
+func (s *Store) DeleteImported(ctx context.Context, msgIDs []int) ([]string, error) {
+	var deleted []string
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		deleted = nil
+		for _, id := range msgIDs {
+			rows, err := tx.Query(`SELECT DISTINCT o.bucket, o.key FROM blobs b, objects o, json_each(o.blobs) j
+				WHERE json_extract(b.ref, '$.in') = 1 AND json_extract(b.ref, '$.m') = ? AND j.value = b.id`, id)
+			if err != nil {
+				return err
+			}
+			var names [][2]string
+			for rows.Next() {
+				var n [2]string
+				if err := rows.Scan(&n[0], &n[1]); err != nil {
+					rows.Close()
+					return err
+				}
+				names = append(names, n)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			for _, n := range names {
+				if err := releaseObject(tx, n[0], n[1]); err != nil {
+					return err
+				}
+				deleted = append(deleted, n[0]+"/"+n[1])
+			}
+		}
+		return nil
+	})
+	return deleted, err
+}

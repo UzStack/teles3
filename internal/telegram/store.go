@@ -45,15 +45,25 @@ type Backup struct {
 	Replica Member // its own channel
 }
 
-// ref is the blob reference kept in the metadata store. Document fields are
-// a cache valid only for the account that uploaded the blob (empty Account
+// ref is the blob reference kept in the metadata store. File fields are a
+// cache valid only for the account that uploaded the blob (empty Account
 // means the primary) and may be empty.
 type ref struct {
 	MsgID      int    `json:"m"`
 	Account    string `json:"a,omitempty"`
-	DocID      int64  `json:"i,omitempty"`
+	DocID      int64  `json:"i,omitempty"` // document, or photo when PhotoSize is set
 	AccessHash int64  `json:"h,omitempty"`
 	FileRef    []byte `json:"r,omitempty"`
+	PhotoSize  string `json:"p,omitempty"`  // size type of a photo posted to the channel
+	Imported   bool   `json:"in,omitempty"` // posted to the channel by hand, not uploaded by us
+}
+
+// location is where the file of the ref is, from the account that cached it.
+func (r ref) location() tg.InputFileLocationClass {
+	if r.PhotoSize != "" {
+		return &tg.InputPhotoFileLocation{ID: r.DocID, AccessHash: r.AccessHash, FileReference: r.FileRef, ThumbSize: r.PhotoSize}
+	}
+	return &tg.InputDocumentFileLocation{ID: r.DocID, AccessHash: r.AccessHash, FileReference: r.FileRef}
 }
 
 type StoreOptions struct {
@@ -76,7 +86,7 @@ type Store struct {
 	log     *slog.Logger
 
 	mu   sync.Mutex
-	locs map[locKey]*tg.InputDocumentFileLocation
+	locs map[locKey]tg.InputFileLocationClass
 	busy []int // uploads running per reader
 }
 
@@ -114,7 +124,7 @@ func NewStore(primary Member, helpers []Member, backups []Backup, m *meta.Store,
 		uploads: make(chan struct{}, opts.MaxUploads*len(readers)),
 		busy:    make([]int, len(readers)),
 		log:     opts.Logger,
-		locs:    map[locKey]*tg.InputDocumentFileLocation{},
+		locs:    map[locKey]tg.InputFileLocationClass{},
 	}
 	for range backups {
 		s.wake = append(s.wake, make(chan struct{}, 1))
@@ -163,13 +173,18 @@ func (s *Store) Put(ctx context.Context, r io.Reader, size int64) (string, error
 	if err != nil {
 		return "", err
 	}
+	s.wakeReplicators()
+	return string(b), nil
+}
+
+// wakeReplicators tells backups a new blob is waiting to be copied.
+func (s *Store) wakeReplicators() {
 	for _, w := range s.wake {
 		select {
 		case w <- struct{}{}:
 		default:
 		}
 	}
-	return string(b), nil
 }
 
 // acquireUploader picks the account with the fewest uploads running.
@@ -283,7 +298,7 @@ func (s *Store) key(src source) locKey {
 	return locKey{account: src.member.Account.Name, channel: src.member.Channel.ID, msg: src.msg}
 }
 
-func (s *Store) remember(src source, loc *tg.InputDocumentFileLocation) {
+func (s *Store) remember(src source, loc tg.InputFileLocationClass) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.locs) >= maxLocCache {
@@ -292,8 +307,8 @@ func (s *Store) remember(src source, loc *tg.InputDocumentFileLocation) {
 	s.locs[s.key(src)] = loc
 }
 
-// location finds the document of src as its account sees it.
-func (s *Store) location(ctx context.Context, src source, r ref) (*tg.InputDocumentFileLocation, error) {
+// location finds the file of src as its account sees it.
+func (s *Store) location(ctx context.Context, src source, r ref) (tg.InputFileLocationClass, error) {
 	s.mu.Lock()
 	loc, ok := s.locs[s.key(src)]
 	s.mu.Unlock()
@@ -301,17 +316,17 @@ func (s *Store) location(ctx context.Context, src source, r ref) (*tg.InputDocum
 		return loc, nil
 	}
 	if src.msg == r.MsgID && r.DocID != 0 && s.uploadedBy(src, r) {
-		loc = &tg.InputDocumentFileLocation{ID: r.DocID, AccessHash: r.AccessHash, FileReference: r.FileRef}
+		loc = r.location()
 	} else {
 		msg, err := getMessage(ctx, src.member.Account.API, src.member.Channel, src.msg)
 		if err != nil {
 			return nil, err
 		}
-		doc, err := messageDocument(msg)
+		file, err := messageFile(msg, r.PhotoSize)
 		if err != nil {
 			return nil, err
 		}
-		loc = &tg.InputDocumentFileLocation{ID: doc.ID, AccessHash: doc.AccessHash, FileReference: doc.FileReference}
+		loc = file.location()
 	}
 	s.remember(src, loc)
 	return loc, nil
@@ -325,16 +340,14 @@ func (s *Store) uploadedBy(src source, r ref) bool {
 }
 
 // refresher fetches the message again on an expired file reference.
-func (s *Store) refresher(src source, loc *tg.InputDocumentFileLocation) func(context.Context) (tg.InputFileLocationClass, error) {
+func (s *Store) refresher(src source, loc tg.InputFileLocationClass) func(context.Context) (tg.InputFileLocationClass, error) {
 	base := fileref.Message(src.member.Account.API, src.member.Channel.peer(), src.msg, loc)
 	return func(ctx context.Context) (tg.InputFileLocationClass, error) {
 		fresh, err := base(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if d, ok := fresh.(*tg.InputDocumentFileLocation); ok {
-			s.remember(src, d)
-		}
+		s.remember(src, fresh)
 		return fresh, nil
 	}
 }

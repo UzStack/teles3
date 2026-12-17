@@ -14,7 +14,7 @@ import (
 	"github.com/gotd/td/tg"
 )
 
-const channelAbout = "TeleS3 storage. Do not post or delete messages here: they hold the data of the S3 gateway."
+const channelAbout = "TeleS3 storage. Files posted or forwarded here appear in the S3 inbox bucket; do not delete the gateway's own blob-*.bin messages."
 
 // Channel is a channel as one account sees it: access hashes differ per account.
 type Channel struct {
@@ -200,6 +200,35 @@ func getMessage(ctx context.Context, api *tg.Client, c Channel, id int) (*tg.Mes
 		}
 	}
 	return nil, fmt.Errorf("message %d not found", id)
+}
+
+// messageFile is the file of a message: its document, or the photo size
+// photoSize when that is set.
+func messageFile(msg *tg.Message, photoSize string) (ref, error) {
+	if photoSize == "" {
+		doc, err := messageDocument(msg)
+		if err != nil {
+			return ref{}, err
+		}
+		return ref{MsgID: msg.ID, DocID: doc.ID, AccessHash: doc.AccessHash, FileRef: doc.FileReference}, nil
+	}
+	photo, err := messagePhoto(msg)
+	if err != nil {
+		return ref{}, err
+	}
+	return ref{MsgID: msg.ID, DocID: photo.ID, AccessHash: photo.AccessHash, FileRef: photo.FileReference, PhotoSize: photoSize}, nil
+}
+
+func messagePhoto(msg *tg.Message) (*tg.Photo, error) {
+	media, ok := msg.Media.(*tg.MessageMediaPhoto)
+	if !ok {
+		return nil, fmt.Errorf("message %d has no photo", msg.ID)
+	}
+	photo, ok := media.Photo.(*tg.Photo)
+	if !ok {
+		return nil, fmt.Errorf("message %d photo is empty", msg.ID)
+	}
+	return photo, nil
 }
 
 func messageDocument(msg *tg.Message) (*tg.Document, error) {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"teles3/internal/s3api"
 	"teles3/internal/telegram"
 )
 
@@ -38,6 +39,7 @@ type config struct {
 	BackupAccounts  []string
 	BackupTitle     string
 	CORSOrigins     []string
+	InboxBucket     string
 }
 
 func envList(name string) []string {
@@ -109,6 +111,14 @@ func loadConfig() (config, error) {
 	c.BackupAccounts = envList("TELES3_BACKUP_ACCOUNTS")
 	c.BackupTitle = env("TELES3_BACKUP_CHANNEL_TITLE", "TeleS3 Backup")
 	c.CORSOrigins = envList("TELES3_CORS_ORIGINS")
+	// Set but empty turns the channel inbox off.
+	c.InboxBucket = "inbox"
+	if v, ok := os.LookupEnv("TELES3_INBOX_BUCKET"); ok {
+		c.InboxBucket = strings.TrimSpace(v)
+	}
+	if c.InboxBucket != "" && !s3api.ValidBucketName(c.InboxBucket) {
+		add(fmt.Errorf("TELES3_INBOX_BUCKET: %q is not a valid bucket name", c.InboxBucket))
+	}
 
 	chunkMB, err := envInt("TELES3_CHUNK_SIZE_MB", 512)
 	add(err)

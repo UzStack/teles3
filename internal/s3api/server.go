@@ -129,7 +129,7 @@ func (s *Server) serve(rq *request) *APIError {
 	}
 	rq.sig = sig
 	rq.bucket, rq.key = s.route(rq.r)
-	if rq.bucket != "" && !validBucketName(rq.bucket) {
+	if rq.bucket != "" && !ValidBucketName(rq.bucket) {
 		if rq.r.Method == http.MethodPut && rq.key == "" {
 			return errInvalidBucketName
 		}
@@ -388,7 +388,8 @@ var (
 	ipLikeRe     = regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+$`)
 )
 
-func validBucketName(name string) bool {
+// ValidBucketName reports whether name follows the S3 bucket naming rules.
+func ValidBucketName(name string) bool {
 	return bucketNameRe.MatchString(name) && !ipLikeRe.MatchString(name) && !strings.Contains(name, "..")
 }
 

@@ -70,6 +70,7 @@ Barcha sozlamalar muhit o'zgaruvchilari orqali beriladi. Namuna fayl: [`deploy/t
 | `TELES3_PUBLIC_URL` | `http://LISTEN` | `presign` havolalari uchun tashqi manzil |
 | `TELES3_DOMAIN` | — | Virtual-host uslubi uchun domen (`bucket.DOMAIN`) |
 | `TELES3_CORS_ORIGINS` | — | Brauzer ilovalari uchun ruxsat etilgan originlar (`*` — hammasi) |
+| `TELES3_INBOX_BUCKET` | `inbox` | Kanalga qo'lda tashlangan fayllar tushadigan bucket; bo'sh qiymat (`TELES3_INBOX_BUCKET=`) o'chiradi |
 | `TELES3_TLS_CERT`, `TELES3_TLS_KEY` | — | HTTPS uchun sertifikat (ixtiyoriy) |
 | `TELES3_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `TELES3_BACKEND` | `telegram` | `disk` — Telegram'siz lokal sinov rejimi |
@@ -131,6 +132,17 @@ teles3 presign -expires 2h videos/kino/film.mp4
 
 Havola ochilmaguncha Telegram'dan hech narsa olinmaydi. Pleyer havolani ochganda, faqat
 so'ralgan qism Telegram'dan olinadi va oqim bilan uzatiladi.
+
+## Kanalga fayl tashlash (inbox)
+
+"TeleS3 Storage" kanaliga Telegram'dan fayl, video yoki rasm tashlasangiz yoki boshqa chatdan **forward** qilsangiz, u bir necha soniyada `inbox` bucketida paydo bo'ladi. Fayl qayta yuklanmaydi va yuklab olinmaydi: obyekt shu xabarga ishora qiladi, shuning uchun 2 GB'lik video ham darhol tayyor bo'ladi. Stream va oxiriga o'tkazish oddiy fayllardagidek ishlaydi.
+
+- **Nomi:** fayl nomi saqlanadi. Bir xil nom bo'lsa, `kino (2).mp4` bo'ladi. Oddiy rasm `photo_<xabar>.jpg` bo'ladi, eng katta o'lchami olinadi; asl sifat uchun rasmni "fayl sifatida" yuboring.
+- **Izoh (caption):** `x-amz-meta-caption` metadatasida, percent-encoding bilan (`decodeURIComponent` / `urllib.parse.unquote`). Xabar raqami `x-amz-meta-telegram-message` da turadi.
+- **O'chirish ikki tomonlama:** Telegram'da xabarni o'chirsangiz, obyekt S3'dan o'chadi; S3'dan o'chirsangiz, xabar kanaldan o'chadi.
+- **ETag** faylning MD5 emas, Telegram fayl ID'sidan olingan: faylni yuklamasdan MD5 ni bilib bo'lmaydi.
+- **Chegara:** Telegram ilovasidan bitta fayl 2 GB (Premium 4 GB).
+- Server o'chiq paytda tashlangan fayllar ishga tushganda qo'shiladi. Dasturning o'z xabarlari (`blob-*.bin`, `teles3-meta-*.db`) e'tiborga olinmaydi, bu nomlarni o'zingiz ishlatmang.
 
 ## Zaxira va tiklash
 
