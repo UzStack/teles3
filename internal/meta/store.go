@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS replicas (
 	msg_id INTEGER NOT NULL,
 	PRIMARY KEY (primary_msg, account)
 );
+CREATE TABLE IF NOT EXISTS bucket_policies (bucket TEXT PRIMARY KEY, policy TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS parts (
 	upload_id TEXT NOT NULL,
 	number INTEGER NOT NULL,
@@ -208,9 +209,57 @@ func (s *Store) DeleteBucket(ctx context.Context, name string) error {
 		if n > 0 {
 			return ErrNotEmpty
 		}
+		if _, err := tx.Exec("DELETE FROM bucket_policies WHERE bucket = ?", name); err != nil {
+			return err
+		}
 		_, err := tx.Exec("DELETE FROM buckets WHERE name = ?", name)
 		return err
 	})
+}
+
+// BucketPolicy is the bucket's access policy document.
+func (s *Store) BucketPolicy(ctx context.Context, bucket string) (string, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, "SELECT policy FROM bucket_policies WHERE bucket = ?", bucket).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return v, err
+}
+
+func (s *Store) SetBucketPolicy(ctx context.Context, bucket, policy string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		if err := bucketExists(tx, bucket); err != nil {
+			return err
+		}
+		_, err := tx.Exec("INSERT INTO bucket_policies(bucket, policy) VALUES(?, ?) ON CONFLICT(bucket) DO UPDATE SET policy = excluded.policy", bucket, policy)
+		return err
+	})
+}
+
+func (s *Store) DeleteBucketPolicy(ctx context.Context, bucket string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec("DELETE FROM bucket_policies WHERE bucket = ?", bucket)
+		return err
+	})
+}
+
+// BucketPolicies maps every bucket that has a policy to it.
+func (s *Store) BucketPolicies(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT bucket, policy FROM bucket_policies")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var b, p string
+		if err := rows.Scan(&b, &p); err != nil {
+			return nil, err
+		}
+		out[b] = p
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) GetBucket(ctx context.Context, name string) (Bucket, error) {
@@ -274,6 +323,32 @@ func (s *Store) ReleaseBlobs(ctx context.Context, blobs []Blob) error {
 		ids[i] = b.ID
 	}
 	return s.tx(ctx, func(tx *sql.Tx) error { return addRefs(tx, ids, -1) })
+}
+
+// RetainBlobs adds a reference to blobs that are still live, so a copy can
+// share them. It reports false, changing nothing, if any is already garbage.
+func (s *Store) RetainBlobs(ctx context.Context, blobs []Blob) (bool, error) {
+	ok := true
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		ids := make([]int64, len(blobs))
+		for i, b := range blobs {
+			var n int
+			if err := tx.QueryRow("SELECT refcount FROM blobs WHERE id = ?", b.ID).Scan(&n); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					ok = false
+					return nil
+				}
+				return err
+			}
+			if n <= 0 {
+				ok = false
+				return nil
+			}
+			ids[i] = b.ID
+		}
+		return addRefs(tx, ids, 1)
+	})
+	return ok && err == nil, err
 }
 
 func addRefs(tx *sql.Tx, ids []int64, delta int) error {

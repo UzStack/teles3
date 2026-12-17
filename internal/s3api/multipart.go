@@ -94,8 +94,10 @@ func (s *Server) savePart(rq *request, n int, size int64, etag string, blobs []m
 	return nil
 }
 
-// uploadPartCopy re-uploads a range of an existing object as a part: copy
-// ranges rarely line up with stored blobs, so the bytes are streamed through.
+// uploadPartCopy makes a range of an existing object a part. A range made of
+// whole blobs shares them, as clients copy big objects part by part and
+// re-uploading would take as long as the first upload; any other range is
+// streamed through.
 func (s *Server) uploadPartCopy(rq *request) *APIError {
 	n, apiError := partNumber(rq)
 	if apiError != nil {
@@ -125,6 +127,21 @@ func (s *Server) uploadPartCopy(rq *request) *APIError {
 	}
 	if length > maxPutSize {
 		return errEntityTooLarge
+	}
+
+	if whole := wholeBlobs(src.Blobs, start, length); whole != nil {
+		retained, err := s.meta.RetainBlobs(rq.ctx(), whole)
+		if err != nil {
+			return s.internal(rq, err)
+		}
+		if retained {
+			etag := sharedETag(whole)
+			if apiError := s.savePart(rq, n, length, etag, whole); apiError != nil {
+				return apiError
+			}
+			writeXML(rq.w, http.StatusOK, copyPartResult{Xmlns: s3Namespace, LastModified: s3Time(time.Now()), ETag: quoteETag(etag)})
+			return nil
+		}
 	}
 
 	ctx, cancel := context.WithCancel(rq.ctx())
@@ -292,4 +309,43 @@ func (s *Server) listMultipartUploads(rq *request) *APIError {
 	}
 	writeXML(rq.w, http.StatusOK, res)
 	return nil
+}
+
+// wholeBlobs returns the blobs that exactly make up [start, start+length), or
+// nil when the range cuts through a blob.
+func wholeBlobs(blobs []meta.Blob, start, length int64) []meta.Blob {
+	var out []meta.Blob
+	var pos int64
+	end := start + length
+	for _, b := range blobs {
+		bEnd := pos + b.Size
+		switch {
+		case bEnd <= start:
+		case pos >= end:
+			return finished(out, pos, end)
+		case pos < start || bEnd > end:
+			return nil
+		default:
+			out = append(out, b)
+		}
+		pos = bEnd
+	}
+	return finished(out, pos, end)
+}
+
+func finished(out []meta.Blob, pos, end int64) []meta.Blob {
+	if len(out) == 0 || pos < end {
+		return nil
+	}
+	return out
+}
+
+// sharedETag stands in for the MD5 of a part made of shared blobs, which is
+// not known without reading them.
+func sharedETag(blobs []meta.Blob) string {
+	sum := md5.New()
+	for _, b := range blobs {
+		io.WriteString(sum, b.Ref)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
 }
