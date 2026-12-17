@@ -176,6 +176,21 @@ teles3 presign -expires 2h videos/kino/film.mp4
 Havola ochilmaguncha Telegram'dan hech narsa olinmaydi. Pleyer havolani ochganda, faqat
 so'ralgan qism Telegram'dan olinadi va oqim bilan uzatiladi.
 
+
+### Yuklash havolasi (PUT yoki POST)
+
+Kalitsiz odam yoki brauzer fayl yuklashi uchun:
+
+```bash
+teles3 presign -method PUT -expires 24h media/kino.mp4     # PUT havola: curl -T kino.mp4 "<havola>"
+mc share upload --expire 24h teles3/media/kino.mp4         # POST forma: mc tayyor curl buyrug'ini beradi
+```
+
+POST (brauzer formasi) uchun SDK'lar `generate_presigned_post` / `createPresignedPost` beradi:
+SigV4 va boto3'ning sukutdagi SigV2 imzosi, `content-length-range`, `starts-with`, `${filename}`,
+`success_action_status`/`success_action_redirect` qo'llanadi. Formadagi fayl hajmi oldindan
+noma'lum bo'lgani uchun 16 MB'lik bo'laklar bilan (xotirada bittadan) Telegram'ga yuboriladi.
+Brauzerdan yuklash uchun `TELES3_CORS_ORIGINS` ga sayt manzilini yozing.
 ## Kanalga fayl tashlash (inbox)
 
 "TeleS3 Storage" kanaliga Telegram'dan fayl, video yoki rasm tashlasangiz yoki boshqa chatdan **forward** qilsangiz, u bir necha soniyada `inbox` bucketida paydo bo'ladi. Fayl qayta yuklanmaydi va yuklab olinmaydi: obyekt shu xabarga ishora qiladi, shuning uchun 2 GB'lik video ham darhol tayyor bo'ladi. Stream va oxiriga o'tkazish oddiy fayllardagidek ishlaydi.
@@ -212,6 +227,7 @@ yangi kanalga keyingi ishga tushishda avtomatik qo'shiladi.
   shartli yozish (`If-None-Match: *`).
 - **Ro'yxat:** ListObjects v1/v2 (prefix, delimiter, sahifalash, `encoding-type=url`),
   ListObjectVersions (har bir obyekt bitta `null` versiya).
+- **POST Object** (brauzer formasi, presigned POST).
 - **Multipart:** Create, UploadPart, UploadPartCopy, Complete, Abort, ListParts, ListMultipartUploads.
 - **Autentifikatsiya:** SigV4 (header, presigned URL, `aws-chunked` signed/unsigned, trailer
   checksum'lar), SigV2 (header va presigned). Checksum'lar: CRC32, CRC32C, CRC64NVME, SHA1, SHA256.

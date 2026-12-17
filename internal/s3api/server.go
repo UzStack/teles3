@@ -123,8 +123,12 @@ func errCode(e *APIError) string {
 }
 
 func (s *Server) serve(rq *request) *APIError {
-	sig, authErr := s.auth.verify(rq.r, rq.q)
 	rq.bucket, rq.key = s.route(rq.r)
+	if isPostUpload(rq.r, rq.bucket, rq.key) && ValidBucketName(rq.bucket) {
+		// Authorized by the signed policy inside the form.
+		return s.postObject(rq)
+	}
+	sig, authErr := s.auth.verify(rq.r, rq.q)
 	// An unsigned read goes through when the bucket's policy makes it public.
 	if authErr != nil && (authErr != errAccessDenied || !s.anonymousAllowed(rq)) {
 		return authErr

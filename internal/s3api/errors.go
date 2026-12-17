@@ -33,6 +33,7 @@ var (
 	errMissingLength       = apiErr(http.StatusLengthRequired, "MissingContentLength", "You must provide the Content-Length HTTP header.")
 	errEntityTooLarge      = apiErr(http.StatusBadRequest, "EntityTooLarge", "Your proposed upload exceeds the maximum allowed object size.")
 	errEntityTooSmall      = apiErr(http.StatusBadRequest, "EntityTooSmall", "Your proposed upload is smaller than the minimum allowed object size.")
+	errMalformedPOST       = apiErr(http.StatusBadRequest, "MalformedPOSTRequest", "The body of your POST request is not well-formed multipart/form-data.")
 	errMalformedXML        = apiErr(http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema.")
 	errInvalidArgument     = apiErr(http.StatusBadRequest, "InvalidArgument", "Invalid Argument")
 	errInvalidBucketName   = apiErr(http.StatusBadRequest, "InvalidBucketName", "The specified bucket is not valid.")
