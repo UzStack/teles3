@@ -153,7 +153,7 @@ func (s *Store) applyInbox(ctx context.Context, opts InboxOptions, msgs []tg.Mes
 			}
 			continue
 		}
-		if s.ownForward(msg.ID) || opts.Bucket == "" {
+		if opts.Bucket == "" {
 			continue
 		}
 		if err := s.importMessage(ctx, opts.Bucket, msg); err != nil {
@@ -365,13 +365,4 @@ func truncate(text string) string {
 		return string(r[:maxMessageLen-1]) + "…"
 	}
 	return text
-}
-
-// ownForward reports, once, whether the gateway itself forwarded the message.
-func (s *Store) ownForward(msgID int) bool {
-	s.inboxMu.Lock()
-	defer s.inboxMu.Unlock()
-	own := s.ownMsgs[msgID]
-	delete(s.ownMsgs, msgID)
-	return own
 }

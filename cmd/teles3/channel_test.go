@@ -63,7 +63,7 @@ func TestChannelCommands(t *testing.T) {
 	mustContain(t, run("share download 30d", 7), "❌", "7 kun")
 
 	mustContain(t, run("mb media", 0), "yaratildi")
-	mustContain(t, run("cp media/videos/", 7), "Nusxalandi", "media/videos/kino 1.mp4", "alohida nusxa")
+	mustContain(t, run("cp media/videos/", 7), "Nusxalandi", "media/videos/kino 1.mp4")
 	mustContain(t, run(`mv "media/videos/kino 1.mp4" media/arxiv/`, 0), "Ko'chirildi")
 	mustContain(t, run("ls media/", 0), "arxiv/", "1 ta")
 	mustContain(t, run("ls", 0), "inbox/", "media/")

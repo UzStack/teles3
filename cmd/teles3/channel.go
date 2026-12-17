@@ -227,8 +227,8 @@ Faylga <b>reply</b> qilib yozsangiz, buyruq o'sha faylga qo'llanadi. Aks holda y
 <code>anonymous list</code> — nimalar ochiq
 
 <b>O'zgartirish</b>
-<code>cp media/videos/</code> — alohida nusxa (forward, qayta yuklamasdan)
-<code>mv media/videos/</code> — ko'chirish (xabar o'sha-o'sha)
+<code>cp media/videos/</code> — nusxa (qayta yuklamasdan)
+<code>mv media/videos/</code> — ko'chirish
 <code>cp -r inbox/eski/ media/arxiv/</code> — papka bilan
 <code>rm</code> — o'chirish (Telegram'dagi xabar ham o'chadi)
 <code>rm -r --force inbox/eski/</code> — papkani o'chirish
@@ -612,17 +612,15 @@ func (c *channelCommands) copyMove(ctx context.Context, in call, move bool) (str
 		}
 	}
 	verb, icon := "Nusxalandi", "📑"
-	note := "Bir daqiqada Telegram'da alohida nusxa xabari paydo bo'ladi (forward, qayta yuklanmaydi)."
 	if move {
 		verb, icon = "Ko'chirildi", "🚚"
-		note = "Telegram xabari o'sha-o'sha, faqat S3'dagi joyi o'zgardi."
 	}
 	if len(plan) == 1 {
-		return fmt.Sprintf("%s <b>%s</b>\n%s → %s\n<i>%s</i>",
-			icon, verb, code(objectPath(plan[0][0], plan[0][1])), code(objectPath(plan[0][2], plan[0][3])), note), nil
+		return fmt.Sprintf("%s <b>%s</b>\n%s → %s\n<i>Qayta yuklanmadi: o'sha Telegram xabari ishlatiladi.</i>",
+			icon, verb, code(objectPath(plan[0][0], plan[0][1])), code(objectPath(plan[0][2], plan[0][3]))), nil
 	}
-	return fmt.Sprintf("%s <b>%s: %d ta fayl</b> (%s)\n→ %s\n<i>%s</i>",
-		icon, verb, len(plan), humanBytes(size), code(objectPath(plan[0][2], path.Dir(plan[0][3])+"/")), note), nil
+	return fmt.Sprintf("%s <b>%s: %d ta fayl</b> (%s)\n→ %s\n<i>Qayta yuklanmadi: o'sha Telegram xabarlari ishlatiladi.</i>",
+		icon, verb, len(plan), humanBytes(size), code(objectPath(plan[0][2], path.Dir(plan[0][3])+"/"))), nil
 }
 
 func (c *channelCommands) rm(ctx context.Context, in call) (string, error) {

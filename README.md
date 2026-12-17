@@ -216,8 +216,6 @@ Javob shu xabarga reply bo'lib keladi. To'liq ro'yxat: `help`.
 | `share upload` | `share upload tgtest/yangi.mp4` (PUT havola) |
 | `public`, `private` | reply: `public` · `public media/videos/` · `anonymous set download\|none ...` · `anonymous list` |
 | `cp`, `mv` | reply: `cp media/videos/` · `mv -r inbox/eski/ media/arxiv/` (qayta yuklamasdan) |
-
-**cp va mv farqi.** `mv` faqat S3'dagi joyni o'zgartiradi, Telegram xabari o'sha-o'sha qoladi. `cp` (kanalda ham, S3 `CopyObject`/`mc cp` da ham) bir daqiqa ichida Telegram'da **alohida nusxa xabari** oladi: Telegram faylni forward qiladi, hech narsa qayta yuklanmaydi. Bir daqiqalik kutish `mc mv` uchun: u S3'da nusxa + o'chirish bo'lib keladi, manba darhol o'chgani uchun ortiqcha xabar yaratilmaydi.
 | `rm` | reply: `rm` · `rm -r --force inbox/eski/` |
 | `mb`, `rb` | `mb media` · `rb media` · `rb --force media` |
 

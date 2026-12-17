@@ -88,11 +88,6 @@ type Store struct {
 	mu   sync.Mutex
 	locs map[locKey]tg.InputFileLocationClass
 	busy []int // uploads running per reader
-
-	// inboxMu orders the gateway's own forwards before the channel inbox
-	// looks at them; ownMsgs are those forwards, not yet seen by the inbox.
-	inboxMu sync.Mutex
-	ownMsgs map[int]bool
 }
 
 type locKey struct {
@@ -130,7 +125,6 @@ func NewStore(primary Member, helpers []Member, backups []Backup, m *meta.Store,
 		busy:    make([]int, len(readers)),
 		log:     opts.Logger,
 		locs:    map[locKey]tg.InputFileLocationClass{},
-		ownMsgs: map[int]bool{},
 	}
 	for range backups {
 		s.wake = append(s.wake, make(chan struct{}, 1))
