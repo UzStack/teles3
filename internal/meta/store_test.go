@@ -232,3 +232,50 @@ func TestDeleteImportedIgnoresUploadedBlobs(t *testing.T) {
 		t.Fatalf("deleted %v, %v", deleted, err)
 	}
 }
+
+func TestSharedCopiesSplit(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if err := s.CreateBucket(ctx, "b"); err != nil {
+		t.Fatal(err)
+	}
+	blob, _ := s.AddBlob(ctx, `{"m":7}`, 10)
+	old := time.Now().Add(-time.Hour)
+	if err := s.PutObject(ctx, Object{Bucket: "b", Key: "orig", Size: 10, ETag: "e", ModifiedAt: old, Blobs: []Blob{blob}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CopyObject(ctx, "b", "orig", "b", "copy", func(o *Object) error { o.ModifiedAt = old.Add(time.Minute); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	// A move: copy then delete. Nothing is left to split.
+	if _, err := s.CopyObject(ctx, "b", "copy", "b", "moved", func(*Object) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteObject(ctx, "b", "moved"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.SharedCopies(ctx, time.Now().Add(-2*time.Hour), 10); len(got) != 0 {
+		t.Fatalf("copies newer than the cutoff listed: %v", got)
+	}
+	got, err := s.SharedCopies(ctx, time.Now(), 10)
+	if err != nil || len(got) != 1 || got[0].Key != "copy" || got[0].Blob.ID != blob.ID {
+		t.Fatalf("shared copies = %+v, %v (the oldest user keeps the blob)", got, err)
+	}
+	ok, err := s.ReplaceBlob(ctx, "b", "copy", blob.ID, `{"m":8}`, 10)
+	if err != nil || !ok {
+		t.Fatalf("replace: %v %v", ok, err)
+	}
+	if refcount(t, s, blob.ID) != 1 {
+		t.Fatal("source blob must keep exactly the original's reference")
+	}
+	copyObj, _ := s.GetObject(ctx, "b", "copy")
+	if copyObj.Blobs[0].Ref != `{"m":8}` || copyObj.ETag != "e" {
+		t.Fatalf("copy after split: %+v", copyObj)
+	}
+	if got, _ := s.SharedCopies(ctx, time.Now(), 10); len(got) != 0 {
+		t.Fatalf("still shared: %v", got)
+	}
+	if ok, _ := s.ReplaceBlob(ctx, "b", "copy", blob.ID, `{"m":9}`, 10); ok {
+		t.Fatal("replaced a blob the object no longer uses")
+	}
+}

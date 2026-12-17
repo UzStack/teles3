@@ -1117,3 +1117,81 @@ func (s *Store) ObjectsByMessage(ctx context.Context, msgID int) ([]Object, erro
 	}
 	return out, nil
 }
+
+// SharedCopy is an object that shares a blob with an older object: a copy
+// still waiting for its own copy of the bytes.
+type SharedCopy struct {
+	Bucket, Key string
+	Blob        Blob
+}
+
+// SharedCopies lists copies made before cutoff whose blob another, older
+// object also uses. The oldest user of each blob keeps it.
+func (s *Store) SharedCopies(ctx context.Context, cutoff time.Time, limit int) ([]SharedCopy, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		WITH refs AS (
+			SELECT o.bucket, o.key, o.modified_at, j.value AS blob_id
+			FROM objects o, json_each(o.blobs) j
+			WHERE j.value IN (SELECT id FROM blobs WHERE refcount > 1)
+		), ranked AS (
+			SELECT *, ROW_NUMBER() OVER (PARTITION BY blob_id ORDER BY modified_at, bucket, key) AS rn FROM refs
+		)
+		SELECT r.bucket, r.key, b.id, b.ref, b.size FROM ranked r JOIN blobs b ON b.id = r.blob_id
+		WHERE r.rn > 1 AND r.modified_at < ? ORDER BY r.modified_at LIMIT ?`, cutoff.UnixMilli(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SharedCopy
+	for rows.Next() {
+		var c SharedCopy
+		if err := rows.Scan(&c.Bucket, &c.Key, &c.Blob.ID, &c.Blob.Ref, &c.Blob.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceBlob gives an object its own blob in place of a shared one, keeping
+// everything else about the object. It reports false, changing nothing, when
+// the object no longer uses old.
+func (s *Store) ReplaceBlob(ctx context.Context, bucket, key string, old int64, newRef string, size int64) (bool, error) {
+	replaced := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		obj, err := getObject(tx, bucket, key)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ids := make([]int64, len(obj.Blobs))
+		at := -1
+		for i, b := range obj.Blobs {
+			ids[i] = b.ID
+			if b.ID == old {
+				at = i
+			}
+		}
+		if at < 0 {
+			return nil
+		}
+		res, err := tx.Exec("INSERT INTO blobs(ref, size, refcount) VALUES(?, ?, 1)", newRef, size)
+		if err != nil {
+			return err
+		}
+		if ids[at], err = res.LastInsertId(); err != nil {
+			return err
+		}
+		if err := addRefs(tx, []int64{old}, -1); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("UPDATE objects SET blobs = ? WHERE bucket = ? AND key = ?", mustJSON(ids), bucket, key); err != nil {
+			return err
+		}
+		replaced = true
+		return nil
+	})
+	return replaced, err
+}
