@@ -149,7 +149,12 @@ func (s *setup) teles3(args ...string) *exec.Cmd {
 func (s *setup) run(args ...string) error {
 	cmd := s.teles3(args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == exitCancelled {
+		return errCancelled
+	}
+	if err != nil {
 		return fmt.Errorf("teles3 %s: %w", strings.Join(args, " "), err)
 	}
 	return nil
@@ -161,7 +166,10 @@ func (s *setup) lines(args ...string) ([]string, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("teles3 %s: %v %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		if msg := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(stderr.String()), "✗")); msg != "" {
+			return nil, errors.New(msg)
+		}
+		return nil, fmt.Errorf("teles3 %s: %w", strings.Join(args, " "), err)
 	}
 	var lines []string
 	sc := bufio.NewScanner(bytes.NewReader(out))
@@ -180,9 +188,9 @@ func (s *setup) install() error {
 	if s.system {
 		where = "Server sifatida o'rnatiladi: systemd xizmati, " + serviceDataDir + ", " + systemConfigPath
 	}
-	if err := runForm(huh.NewGroup(huh.NewNote().
+	if err := runFormEsc("chiqish", huh.NewGroup(huh.NewNote().
 		Title("Xush kelibsiz! TeleS3 ni sozlaymiz").
-		Description(where + "\n\nKerak bo'ladi:\n• my.telegram.org dan API ID va API hash\n• Telegram akkaunt (telefon raqam va kod)\n\nIstalgan paytda Ctrl+C bilan chiqish mumkin.").
+		Description(where+"\n\nKerak bo'ladi:\n• my.telegram.org dan API ID va API hash\n• Telegram akkaunt (telefon raqam va kod)\n\nIstalgan paytda Esc bilan chiqish mumkin.").
 		Next(true).NextLabel("Boshlash"))); err != nil {
 		return err
 	}
@@ -200,7 +208,7 @@ func (s *setup) install() error {
 	okLine("Sozlamalar saqlandi: %s", s.path)
 
 	restore := false
-	if err := runForm(huh.NewGroup(huh.NewSelect[bool]().
+	if err := runFormEsc("bekor qilish", huh.NewGroup(huh.NewSelect[bool]().
 		Title("Ombor").
 		Options(
 			huh.NewOption("Yangi ombor ochish", false),
@@ -320,7 +328,11 @@ func (s *setup) askSettings(first bool) error {
 			Description("Yo'q: ular faqat nusxa saqlaydi, asosiy kanal fayl bera olmasagina ishlatiladi.\nHa: har bir yuklab olishni teng bo'lishadi, tezroq bo'ladi").
 			Affirmative("Ha").Negative("Yo'q, faqat zaxira").Value(&backupReads)).Title("5. Zaxira akkauntlar"))
 	}
-	if err := runForm(groups...); err != nil {
+	escAction := "orqaga (saqlanmaydi)"
+	if first {
+		escAction = "bekor qilish"
+	}
+	if err := runFormEsc(escAction, groups...); err != nil {
 		return err
 	}
 
@@ -583,7 +595,7 @@ func (s *setup) panel() error {
 			options = append(options, huh.NewOption(label, actRestart), huh.NewOption("📜  Loglar", actLogs))
 		}
 		options = append(options, huh.NewOption("🚪  Chiqish", actExit))
-		err = runForm(huh.NewGroup(huh.NewSelect[panelAction]().
+		err = runFormEsc("chiqish", huh.NewGroup(huh.NewSelect[panelAction]().
 			Title("Boshqaruv paneli").Description(header).
 			Options(options...).Value(&choice)))
 		if errors.Is(err, errCancelled) || choice == actExit {

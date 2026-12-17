@@ -54,6 +54,10 @@ Sozlamalar faylda (teles3 setup yozadi): serverda /etc/teles3/teles3.env,
 aks holda ~/.config/teles3/teles3.env. TELES3_* muhit o'zgaruvchilari ustun turadi.
 `
 
+// exitCancelled tells the setup panel that the person left a form in a
+// child command: not a failure to report.
+const exitCancelled = 3
+
 func main() {
 	command := "setup"
 	if len(os.Args) >= 2 {
@@ -113,8 +117,12 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+	if errors.Is(err, errCancelled) {
+		os.Exit(exitCancelled)
+	}
 	if err != nil {
-		if term.IsTerminal(int(os.Stderr.Fd())) {
+		// serve logs for journald; commands talk to a person (or the panel).
+		if command != "serve" {
 			failLine("%s: %v", command, err)
 		} else {
 			log.Error(command+" failed", "err", err)
