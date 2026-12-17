@@ -128,7 +128,7 @@ func (f *envFile) Write(path string, perm os.FileMode) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// applyConfigFile puts the file's TELES3_* settings into the environment;
+// applyConfigFile puts the file's TELES3_* settings and TZ into the environment;
 // variables already set (by systemd or the shell) win.
 func applyConfigFile(path string) error {
 	f, err := readEnvFile(path)
@@ -140,7 +140,8 @@ func applyConfigFile(path string) error {
 	}
 	for _, l := range f.lines {
 		k, v, ok := parseEnvLine(l)
-		if !ok || !strings.HasPrefix(k, "TELES3_") {
+		// TZ too: dates in channel answers and status follow it.
+		if !ok || (!strings.HasPrefix(k, "TELES3_") && k != "TZ") {
 			continue
 		}
 		if _, set := os.LookupEnv(k); !set {

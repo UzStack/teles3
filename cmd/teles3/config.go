@@ -103,6 +103,12 @@ func loadConfig() (config, error) {
 		}
 	}
 	add(applyConfigFile(configPath()))
+	// The local zone may have been read before TZ came from the file.
+	if tz := os.Getenv("TZ"); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			time.Local = loc
+		}
+	}
 	var err error
 	c.APIID, err = envInt("TELES3_API_ID", 0)
 	add(err)
