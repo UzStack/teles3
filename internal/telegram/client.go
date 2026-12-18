@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/gotd/contrib/middleware/floodwait"
 	"github.com/gotd/td/session"
@@ -39,7 +40,8 @@ func SessionPath(dataDir, account string) string {
 }
 
 // NewClient builds a client for one account. Requests that hit FLOOD_WAIT
-// are retried after the wait Telegram asks for.
+// are retried after the wait Telegram asks for, and those Telegram failed on
+// its side a few times with backoff.
 func NewClient(cfg Config, account string) (*telegram.Client, error) {
 	if cfg.APIID == 0 || cfg.APIHash == "" {
 		return nil, errors.New("TELES3_API_ID and TELES3_API_HASH are required (get them at https://my.telegram.org)")
@@ -53,7 +55,10 @@ func NewClient(cfg Config, account string) (*telegram.Client, error) {
 	}
 	return telegram.NewClient(cfg.APIID, cfg.APIHash, telegram.Options{
 		SessionStorage: &session.FileStorage{Path: path},
-		Middlewares:    []telegram.Middleware{floodwait.NewSimpleWaiter()},
+		Middlewares: []telegram.Middleware{
+			floodwait.NewSimpleWaiter(),
+			retryInternal([]time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}),
+		},
 		Device: telegram.DeviceConfig{
 			DeviceModel:   "TeleS3 server",
 			SystemVersion: "Linux",
