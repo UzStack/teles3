@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	gomega "github.com/t3rm1n4l/go-mega"
+	"os"
 	"testing"
 	"time"
 )
@@ -173,5 +176,19 @@ func TestReadFreshResumesWithNewURL(t *testing.T) {
 	dead := func(bool) (pieceSource, error) { return expiringFile{f, 0}, nil }
 	if err := readFresh(context.Background(), dead, 0, 10, 1, &bytes.Buffer{}); err == nil {
 		t.Fatal("a URL that never works must fail after the attempts")
+	}
+}
+
+func TestPermanentOpenError(t *testing.T) {
+	for err, want := range map[error]bool{
+		gomega.EBLOCKED:                            true,
+		fmt.Errorf("x: %w", errSessionClosed):      true,
+		os.ErrNotExist:                             true,
+		errors.New("unexpected end of JSON input"): false,
+		gomega.ERATELIMIT:                          false,
+	} {
+		if permanentOpenError(err) != want {
+			t.Errorf("%v: want %v", err, want)
+		}
 	}
 }

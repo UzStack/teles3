@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -93,9 +94,14 @@ func Open(ctx context.Context, dataDir string, names []string, opts Options) (s 
 	failed = map[string]error{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	// MEGA answers empty bodies when hundreds of accounts sign in at once,
+	// so only a few at a time.
+	slots := make(chan struct{}, openParallel)
 	for _, name := range names {
 		wg.Go(func() {
-			a, err := openAccount(ctx, dataDir, name)
+			slots <- struct{}{}
+			a, err := openAccountRetry(ctx, dataDir, name)
+			<-slots
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -116,6 +122,38 @@ func Open(ctx context.Context, dataDir string, names []string, opts Options) (s 
 	return s, failed, nil
 }
 
+// openParallel is how many accounts sign in at the same time.
+const openParallel = 8
+
+// openRetryDelays are the waits before signing an account in again after a
+// failure that may pass (an empty or cut answer, a rate limit).
+var openRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second}
+
+func openAccountRetry(ctx context.Context, dataDir, name string) (*account, error) {
+	a, err := openAccount(ctx, dataDir, name)
+	for _, d := range openRetryDelays {
+		if err == nil || permanentOpenError(err) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(d):
+		}
+		a, err = openAccount(ctx, dataDir, name)
+	}
+	return a, err
+}
+
+// permanentOpenError is a failure no retry fixes: a blocked account, a
+// closed session or a missing session file.
+func permanentOpenError(err error) bool {
+	return errors.Is(err, gomega.EBLOCKED) || errors.Is(err, gomega.ESID) ||
+		errors.Is(err, errSessionClosed) || errors.Is(err, os.ErrNotExist)
+}
+
+var errSessionClosed = errors.New("sessiya tugagan yoki yopilgan")
+
 func openAccount(ctx context.Context, dataDir, name string) (*account, error) {
 	sess, err := LoadSession(dataDir, name)
 	if err != nil {
@@ -124,7 +162,7 @@ func openAccount(ctx context.Context, dataDir, name string) (*account, error) {
 	m := newClient()
 	if err := m.LoginWithKeys(sess.SID, sess.Key); err != nil {
 		if errors.Is(err, gomega.ESID) {
-			return nil, fmt.Errorf("sessiya tugagan yoki yopilgan: megas3 account login %s", name)
+			return nil, fmt.Errorf("%w: megas3 account login %s", errSessionClosed, name)
 		}
 		return nil, err
 	}
