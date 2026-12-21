@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	gomega "github.com/t3rm1n4l/go-mega"
+	"log/slog"
 	"os"
 	"testing"
 	"time"
+
+	gomega "github.com/t3rm1n4l/go-mega"
 )
 
 // fakeFile serves pieces the way MEGA splits a file: 128 KiB, 256 KiB, ...
@@ -190,5 +192,22 @@ func TestPermanentOpenError(t *testing.T) {
 		if permanentOpenError(err) != want {
 			t.Errorf("%v: want %v", err, want)
 		}
+	}
+}
+
+func TestDownAccountIsNotPicked(t *testing.T) {
+	s := &Store{opts: Options{Logger: slog.New(slog.DiscardHandler)}, accounts: map[string]*account{}}
+	for _, n := range []string{"a", "b"} {
+		s.accounts[n] = &account{name: n, total: 20 << 30}
+		s.names = append(s.names, n)
+	}
+	s.accounts["b"].used = 10 << 30 // a is emptier
+	s.markDown(s.accounts["a"], gomega.EBLOCKED)
+	got, err := s.pick(1 << 20)
+	if err != nil || got.name != "b" {
+		t.Fatalf("picked %v, %v; want b", got, err)
+	}
+	if !accountDown(fmt.Errorf("x: %w", gomega.EBLOCKED)) || accountDown(errors.New("timeout")) {
+		t.Fatal("accountDown")
 	}
 }

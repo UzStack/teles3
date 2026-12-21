@@ -61,6 +61,27 @@ type account struct {
 	used     int64
 	reserved int64 // bytes of uploads in flight
 	quotaAt  time.Time
+	down     error // why no new files go here (blocked, session closed)
+}
+
+// accountDown is a failure after which an account takes no new files: MEGA
+// blocked it or closed its session. Without this the emptiest account is a
+// blocked one, and every upload would be sent to it and fail.
+func accountDown(err error) bool {
+	return errors.Is(err, gomega.EBLOCKED) || errors.Is(err, gomega.ESID)
+}
+
+// markDown stops new files going to a, logging only the first time.
+func (s *Store) markDown(a *account, err error) {
+	a.mu.Lock()
+	first := a.down == nil
+	if first {
+		a.down = err
+	}
+	a.mu.Unlock()
+	if first {
+		s.opts.Logger.Error("MEGA account down: no new files go to it; files already in it cannot be read", "account", a.name, "err", err)
+	}
 }
 
 type cachedDownload struct {
@@ -205,6 +226,9 @@ func (a *account) refreshQuota() error {
 func (a *account) free() int64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.down != nil {
+		return -1
+	}
 	return a.total - a.used - a.reserved - spare
 }
 
@@ -214,6 +238,7 @@ type Usage struct {
 	Total int64
 	Used  int64
 	At    time.Time
+	Down  error // set once MEGA blocked the account or closed its session
 }
 
 // Usage reports every open account, sorted by name.
@@ -222,7 +247,7 @@ func (s *Store) Usage() []Usage {
 	for _, name := range s.names {
 		a := s.accounts[name]
 		a.mu.Lock()
-		out = append(out, Usage{Name: name, Total: a.total, Used: a.used, At: a.quotaAt})
+		out = append(out, Usage{Name: name, Total: a.total, Used: a.used, At: a.quotaAt, Down: a.down})
 		a.mu.Unlock()
 	}
 	return out
@@ -233,7 +258,13 @@ func (s *Store) Usage() []Usage {
 func (s *Store) RefreshQuotas() error {
 	var errs []error
 	for _, name := range s.names {
-		errs = append(errs, s.accounts[name].refreshQuota())
+		a := s.accounts[name]
+		err := a.refreshQuota()
+		if accountDown(err) {
+			s.markDown(a, err)
+			continue // logged once by markDown
+		}
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -290,6 +321,9 @@ func (s *Store) Put(ctx context.Context, r io.Reader, size int64) (string, error
 		a.used += size
 	}
 	a.mu.Unlock()
+	if accountDown(err) {
+		s.markDown(a, err)
+	}
 	if errors.Is(err, gomega.EOVERQUOTA) || errors.Is(err, gomega.EGOINGOVERQUOTA) {
 		if qerr := a.refreshQuota(); qerr != nil {
 			s.opts.Logger.Warn("refresh quota", "err", qerr)

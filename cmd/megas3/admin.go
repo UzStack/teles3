@@ -153,7 +153,11 @@ func recordAccounts(ctx context.Context, cfg config, store *meta.Store, usage []
 		return store.SetSetting(ctx, accountStateKey+name, string(b))
 	}
 	for _, u := range usage {
-		if err := save(u.Name, accountState{Total: u.Total, Used: u.Used, At: u.At}); err != nil {
+		st := accountState{Total: u.Total, Used: u.Used, At: u.At}
+		if u.Down != nil {
+			st.Error = u.Down.Error()
+		}
+		if err := save(u.Name, st); err != nil {
 			return err
 		}
 	}
