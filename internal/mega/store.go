@@ -45,7 +45,12 @@ type Store struct {
 	opts     Options
 	accounts map[string]*account
 	names    []string // sorted
-	uploads  chan struct{}
+	// lost are accounts whose files can no longer be reached: MEGA blocked
+	// them or their session is gone, or they were removed. Deleting a copy
+	// there is skipped instead of failing for ever.
+	lost    map[string]bool
+	known   map[string]bool // every account Open was asked for
+	uploads chan struct{}
 
 	dlMu      sync.Mutex
 	downloads map[string]cachedDownload
@@ -136,6 +141,10 @@ func Open(ctx context.Context, dataDir string, names []string, opts Options) (s 
 	}
 	s = &Store{opts: opts, accounts: map[string]*account{}, uploads: make(chan struct{}, opts.MaxUploads), downloads: map[string]cachedDownload{}}
 	failed = map[string]error{}
+	s.lost, s.known = map[string]bool{}, map[string]bool{}
+	for _, n := range names {
+		s.known[n] = true
+	}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	// MEGA answers empty bodies when hundreds of accounts sign in at once,
@@ -150,6 +159,9 @@ func Open(ctx context.Context, dataDir string, names []string, opts Options) (s 
 			defer mu.Unlock()
 			if err != nil {
 				failed[name] = err
+				if permanentOpenError(err) {
+					s.lost[name] = true
+				}
 				return
 			}
 			s.accounts[name] = a
@@ -644,9 +656,12 @@ func (s *Store) Delete(ctx context.Context, refs []string) error {
 func (s *Store) deleteLocs(locs []loc) error {
 	var errs []error
 	for _, l := range locs {
+		if s.lost[l.Account] || !s.known[l.Account] {
+			continue
+		}
 		a, n, err := s.nodeAt(l)
 		if err != nil {
-			errs = append(errs, err)
+			errs = append(errs, err) // signs in again later: retried then
 			continue
 		}
 		s.forgetDownload(l.key())

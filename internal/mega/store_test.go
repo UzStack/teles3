@@ -211,3 +211,17 @@ func TestDownAccountIsNotPicked(t *testing.T) {
 		t.Fatal("accountDown")
 	}
 }
+
+func TestDeleteSkipsLostAccounts(t *testing.T) {
+	s := &Store{accounts: map[string]*account{}, downloads: map[string]cachedDownload{},
+		lost: map[string]bool{"main": true}, known: map[string]bool{"main": true, "later": true}}
+	ctx := context.Background()
+	// Blocked, and removed altogether: nothing can be deleted there.
+	if err := s.Delete(ctx, []string{`{"a":"main","h":"x"}`, `{"a":"gone","h":"y"}`}); err != nil {
+		t.Fatalf("lost and removed accounts must be skipped: %v", err)
+	}
+	// Failed to sign in for now: kept as an error so it is tried again.
+	if err := s.Delete(ctx, []string{`{"a":"later","h":"z"}`}); err == nil {
+		t.Fatal("an account that may sign in again must not be skipped")
+	}
+}

@@ -21,7 +21,7 @@ import (
 // it, for `megas3 status`, which must not open the sessions itself.
 const accountStateKey = "acct_state:"
 
-const restartHint = "O'zgarish server qayta ishga tushganda kuchga kiradi: megas3 panelidagi «Qayta ishga tushirish» yoki systemctl restart megas3"
+const restartHint = "O'zgarish server qayta ishga tushganda kuchga kiradi: systemctl restart megas3"
 
 type accountState struct {
 	Email string    `json:"email,omitempty"`
