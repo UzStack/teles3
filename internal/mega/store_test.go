@@ -134,3 +134,44 @@ func TestSessionsOnDisk(t *testing.T) {
 		t.Fatalf("accounts after remove = %v", names)
 	}
 }
+
+// expiringFile fails every piece from failFrom on, like a MEGA download URL
+// that stopped working mid-read.
+type expiringFile struct {
+	*fakeFile
+	failFrom int
+}
+
+func (e expiringFile) DownloadChunk(id int) ([]byte, error) {
+	if id >= e.failFrom {
+		return nil, errors.New("Http Status: 403 Forbidden")
+	}
+	return e.fakeFile.DownloadChunk(id)
+}
+
+func TestReadFreshResumesWithNewURL(t *testing.T) {
+	f := newFakeFile(173)
+	var opens []bool
+	open := func(fresh bool) (pieceSource, error) {
+		opens = append(opens, fresh)
+		if !fresh {
+			return expiringFile{f, 3}, nil // the cached URL dies after 3 pieces
+		}
+		return f, nil
+	}
+	var buf bytes.Buffer
+	if err := readFresh(context.Background(), open, 5, 160, 1, &buf); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(buf.Bytes(), f.data[5:165]) {
+		t.Fatal("resumed read returned wrong bytes")
+	}
+	if len(opens) != 2 || opens[0] || !opens[1] {
+		t.Fatalf("opens = %v, want cached then fresh", opens)
+	}
+
+	dead := func(bool) (pieceSource, error) { return expiringFile{f, 0}, nil }
+	if err := readFresh(context.Background(), dead, 0, 10, 1, &bytes.Buffer{}); err == nil {
+		t.Fatal("a URL that never works must fail after the attempts")
+	}
+}

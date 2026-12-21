@@ -373,17 +373,55 @@ func (s *Store) ReadRange(ctx context.Context, raw string, blobSize, offset, len
 	if n == nil {
 		return fmt.Errorf("account %s: file of blob %s is gone from MEGA", a.name, raw)
 	}
-	d, err := s.download(raw, a, n)
-	if err != nil {
-		return fmt.Errorf("account %s: %w", a.name, err)
-	}
-	err = readPieces(ctx, d, offset, length, s.opts.Workers, w)
+	err = readFresh(ctx, func(fresh bool) (pieceSource, error) {
+		if fresh {
+			s.forgetDownload(raw)
+		}
+		return s.download(raw, a, n)
+	}, offset, length, s.opts.Workers, w)
 	if err != nil && ctx.Err() == nil {
-		// The download URL may have expired; the next try asks for a new one.
 		s.forgetDownload(raw)
 		return fmt.Errorf("account %s: %w", a.name, err)
 	}
 	return err
+}
+
+// downloadAttempts is how many download URLs one read may go through.
+const downloadAttempts = 3
+
+// readFresh reads a range, and when MEGA refuses a download URL (they expire
+// sooner than the cache keeps them) asks open for a fresh one and goes on
+// from the first byte not yet written.
+func readFresh(ctx context.Context, open func(fresh bool) (pieceSource, error), offset, length int64, workers int, w io.Writer) error {
+	cw := &countingWriter{w: w}
+	var err error
+	for attempt := range downloadAttempts {
+		var d pieceSource
+		d, err = open(attempt > 0)
+		if err != nil {
+			continue
+		}
+		err = readPieces(ctx, d, offset+cw.n, length-cw.n, workers, cw)
+		if err == nil || ctx.Err() != nil || cw.err != nil {
+			return err // done, or the client is gone
+		}
+	}
+	return err
+}
+
+type countingWriter struct {
+	w   io.Writer
+	n   int64
+	err error
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	if err != nil {
+		c.err = err
+	}
+	return n, err
 }
 
 // pieceSource is the part of a MEGA download readPieces needs.
