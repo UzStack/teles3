@@ -239,8 +239,17 @@ func TestUsageByAccount(t *testing.T) {
 	if _, err := s.AddBlob(ctx, `{"a":"one","h":"x"}`, 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddBlob(ctx, `{"a":"one","h":"y"}`, 5); err != nil {
+	copied, err := s.AddBlob(ctx, `{"a":"one","h":"y"}`, 5)
+	if err != nil {
 		t.Fatal(err)
+	}
+	// Copies count in the accounts holding them.
+	ok, err := s.ReplaceBlobRef(ctx, copied.ID, copied.Ref, `{"a":"one","h":"y","c":[{"a":"three","h":"q"}]}`)
+	if err != nil || !ok {
+		t.Fatalf("replace: %v %v", ok, err)
+	}
+	if ok, _ := s.ReplaceBlobRef(ctx, copied.ID, copied.Ref, `{}`); ok {
+		t.Fatal("a stale old ref must not be replaced")
 	}
 	gone, err := s.AddBlob(ctx, `{"a":"two","h":"z"}`, 7)
 	if err != nil {
@@ -253,7 +262,14 @@ func TestUsageByAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u["one"] != (AccountUsage{Blobs: 2, Bytes: 15}) || len(u) != 1 {
+	if ok, _ := s.ReplaceBlobRef(ctx, gone.ID, gone.Ref, `{}`); ok {
+		t.Fatal("a garbage blob must not get a new ref")
+	}
+	live, err := s.LiveBlobs(ctx, 0, 10)
+	if err != nil || len(live) != 2 {
+		t.Fatalf("live blobs: %v %v", live, err)
+	}
+	if u["one"] != (AccountUsage{Blobs: 2, Bytes: 15}) || u["three"] != (AccountUsage{Blobs: 1, Bytes: 5}) || len(u) != 2 {
 		t.Fatalf("usage = %v", u)
 	}
 }

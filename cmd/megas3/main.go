@@ -239,6 +239,7 @@ func runServe(ctx context.Context, cfg config, log *slog.Logger) error {
 
 	bk := &backuper{store: store, mega: megaStore, dir: cfg.DataDir, log: log}
 	go runGC(ctx, store, megaStore, log)
+	go replicate(ctx, store, megaStore, cfg.Copies, log)
 	if cfg.BackupInterval > 0 {
 		go bk.loop(ctx, cfg.BackupInterval)
 	}

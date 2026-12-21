@@ -360,6 +360,58 @@ func addRefs(tx *sql.Tx, ids []int64, delta int) error {
 	return nil
 }
 
+// LiveBlobs lists blobs something still refers to, in id order after the
+// given id, for jobs that walk every blob a page at a time.
+func (s *Store) LiveBlobs(ctx context.Context, after int64, limit int) ([]Blob, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id, ref, size FROM blobs WHERE id > ? AND refcount > 0 ORDER BY id LIMIT ?", after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Blob
+	for rows.Next() {
+		var b Blob
+		if err := rows.Scan(&b.ID, &b.Ref, &b.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceBlobRef swaps a blob's ref if it is still old and the blob still
+// live. It reports false, changing nothing, otherwise: the caller then
+// undoes whatever the new ref added, since garbage collection may already
+// have read the old one.
+func (s *Store) ReplaceBlobRef(ctx context.Context, id int64, old, new string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, "UPDATE blobs SET ref = ? WHERE id = ? AND ref = ? AND refcount > 0", new, id, old)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// BlobCopies counts live blobs by how many copies their ref records: the
+// first one plus those under "c" (MEGA refs).
+func (s *Store) BlobCopies(ctx context.Context) (map[int]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT 1 + COALESCE(json_array_length(CASE WHEN json_valid(ref) THEN ref ELSE '{}' END, '$.c'), 0), COUNT(*)
+		FROM blobs WHERE refcount > 0 GROUP BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]int{}
+	for rows.Next() {
+		var copies, n int
+		if err := rows.Scan(&copies, &n); err != nil {
+			return nil, err
+		}
+		out[copies] = n
+	}
+	return out, rows.Err()
+}
+
 // GarbageBlobs returns blobs no object or part refers to any more.
 func (s *Store) GarbageBlobs(ctx context.Context, limit int) ([]Blob, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT id, ref, size FROM blobs WHERE refcount <= 0 LIMIT ?", limit)
@@ -1149,8 +1201,15 @@ type AccountUsage struct {
 
 // UsageByAccount groups live blobs by the account in their ref's "a" field.
 func (s *Store) UsageByAccount(ctx context.Context) (map[string]AccountUsage, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(json_extract(ref, '$.a'), ''), COUNT(*), COALESCE(SUM(size), 0)
-		FROM blobs WHERE refcount > 0 GROUP BY 1`)
+	// A blob counts in its own account and in every account holding a copy
+	// ("c" in MEGA refs; TeleS3 refs have none).
+	rows, err := s.db.QueryContext(ctx, `SELECT a, COUNT(*), COALESCE(SUM(size), 0) FROM (
+			SELECT COALESCE(json_extract(ref, '$.a'), '') AS a, size FROM blobs WHERE refcount > 0
+			UNION ALL
+			SELECT json_extract(c.value, '$.a'), b.size
+			FROM blobs b, json_each(CASE WHEN json_valid(b.ref) THEN b.ref ELSE '{}' END, '$.c') c
+			WHERE b.refcount > 0
+		) GROUP BY a`)
 	if err != nil {
 		return nil, err
 	}

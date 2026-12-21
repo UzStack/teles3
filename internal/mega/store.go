@@ -89,10 +89,33 @@ type cachedDownload struct {
 	until time.Time
 }
 
-// ref is the JSON blob reference: account name and MEGA file handle.
+// ref is the JSON blob reference: the account and MEGA file handle the
+// blob was uploaded to, and the copies made of it in other accounts.
 type ref struct {
 	Account string `json:"a"`
 	Handle  string `json:"h"`
+	Copies  []loc  `json:"c,omitempty"`
+}
+
+// loc is one copy of a blob.
+type loc struct {
+	Account string `json:"a"`
+	Handle  string `json:"h"`
+}
+
+func (l loc) key() string { return l.Account + "/" + l.Handle }
+
+func parseRef(raw string) (ref, error) {
+	var rf ref
+	if err := json.Unmarshal([]byte(raw), &rf); err != nil || rf.Handle == "" || rf.Account == "" {
+		return ref{}, fmt.Errorf("invalid MEGA blob ref %q", raw)
+	}
+	return rf, nil
+}
+
+// locs lists every copy, the uploaded one first.
+func (rf ref) locs() []loc {
+	return append([]loc{{rf.Account, rf.Handle}}, rf.Copies...)
 }
 
 // Open resumes the stored sessions of the named accounts. An account that
@@ -223,6 +246,12 @@ func (a *account) refreshQuota() error {
 	return nil
 }
 
+func (a *account) isDown() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.down != nil
+}
+
 func (a *account) free() int64 {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -269,12 +298,16 @@ func (s *Store) RefreshQuotas() error {
 	return errors.Join(errs...)
 }
 
-// pick reserves size bytes on the account with the most free space.
-func (s *Store) pick(size int64) (*account, error) {
+// pick reserves size bytes on the account with the most free space,
+// leaving out the accounts in skip.
+func (s *Store) pick(size int64, skip map[string]bool) (*account, error) {
 	var best *account
 	var bestFree int64
 	for _, name := range s.names {
 		a := s.accounts[name]
+		if skip[name] {
+			continue
+		}
 		if f := a.free(); f >= size && (best == nil || f > bestFree) {
 			best, bestFree = a, f
 		}
@@ -306,7 +339,7 @@ func (s *Store) Put(ctx context.Context, r io.Reader, size int64) (string, error
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	a, err := s.pick(size)
+	a, err := s.pick(size, nil)
 	if err != nil {
 		return "", err
 	}
@@ -393,22 +426,18 @@ func (s *Store) upload(ctx context.Context, a *account, parent *gomega.Node, nam
 	return u.Finish()
 }
 
-func (s *Store) node(raw string) (*account, *gomega.Node, error) {
-	var rf ref
-	if err := json.Unmarshal([]byte(raw), &rf); err != nil || rf.Handle == "" {
-		return nil, nil, fmt.Errorf("invalid MEGA blob ref %q", raw)
-	}
-	a, ok := s.accounts[rf.Account]
+func (s *Store) nodeAt(l loc) (*account, *gomega.Node, error) {
+	a, ok := s.accounts[l.Account]
 	if !ok {
-		return nil, nil, fmt.Errorf("blob is in account %s, which is not signed in", rf.Account)
+		return nil, nil, fmt.Errorf("blob copy is in account %s, which is not signed in", l.Account)
 	}
-	return a, a.m.FS.HashLookup(rf.Handle), nil
+	return a, a.m.FS.HashLookup(l.Handle), nil
 }
 
-func (s *Store) download(raw string, a *account, n *gomega.Node) (*gomega.Download, error) {
+func (s *Store) download(key string, a *account, n *gomega.Node) (*gomega.Download, error) {
 	now := time.Now()
 	s.dlMu.Lock()
-	c, ok := s.downloads[raw]
+	c, ok := s.downloads[key]
 	s.dlMu.Unlock()
 	if ok && now.Before(c.until) {
 		return c.d, nil
@@ -424,13 +453,13 @@ func (s *Store) download(raw string, a *account, n *gomega.Node) (*gomega.Downlo
 			delete(s.downloads, k)
 		}
 	}
-	s.downloads[raw] = cachedDownload{d: d, until: now.Add(downloadTTL)}
+	s.downloads[key] = cachedDownload{d: d, until: now.Add(downloadTTL)}
 	return d, nil
 }
 
-func (s *Store) forgetDownload(raw string) {
+func (s *Store) forgetDownload(key string) {
 	s.dlMu.Lock()
-	delete(s.downloads, raw)
+	delete(s.downloads, key)
 	s.dlMu.Unlock()
 }
 
@@ -438,21 +467,40 @@ func (s *Store) ReadRange(ctx context.Context, raw string, blobSize, offset, len
 	if length <= 0 {
 		return nil
 	}
-	a, n, err := s.node(raw)
+	rf, err := parseRef(raw)
+	if err != nil {
+		return err
+	}
+	// Copies hold the same bytes, so a read that fails on one goes on from
+	// the next byte on another.
+	cw := &countingWriter{w: w}
+	var errs []error
+	for _, l := range rf.locs() {
+		err := s.readAt(ctx, l, offset+cw.n, length-cw.n, cw)
+		if err == nil || ctx.Err() != nil || cw.err != nil {
+			return err
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Store) readAt(ctx context.Context, l loc, offset, length int64, w io.Writer) error {
+	a, n, err := s.nodeAt(l)
 	if err != nil {
 		return err
 	}
 	if n == nil {
-		return fmt.Errorf("account %s: file of blob %s is gone from MEGA", a.name, raw)
+		return fmt.Errorf("account %s: blob file %s is gone from MEGA", a.name, l.Handle)
 	}
 	err = readFresh(ctx, func(fresh bool) (pieceSource, error) {
 		if fresh {
-			s.forgetDownload(raw)
+			s.forgetDownload(l.key())
 		}
-		return s.download(raw, a, n)
+		return s.download(l.key(), a, n)
 	}, offset, length, s.opts.Workers, w)
 	if err != nil && ctx.Err() == nil {
-		s.forgetDownload(raw)
+		s.forgetDownload(l.key())
 		return fmt.Errorf("account %s: %w", a.name, err)
 	}
 	return err
@@ -580,17 +628,37 @@ func (s *Store) Delete(ctx context.Context, refs []string) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		a, n, err := s.node(raw)
+		rf, err := parseRef(raw)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		s.forgetDownload(raw)
-		if n == nil {
+		errs = append(errs, s.deleteLocs(rf.locs()))
+	}
+	return errors.Join(errs...)
+}
+
+// deleteLocs removes copies. A copy in an account MEGA blocked cannot be
+// removed and is no longer counted, so it is skipped rather than kept as a
+// failure that would hold the blob forever.
+func (s *Store) deleteLocs(locs []loc) error {
+	var errs []error
+	for _, l := range locs {
+		a, n, err := s.nodeAt(l)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		s.forgetDownload(l.key())
+		if n == nil || a.isDown() {
 			continue
 		}
 		size := n.GetSize()
 		if err := a.m.Delete(n, true); err != nil && !errors.Is(err, gomega.ENOENT) {
+			if accountDown(err) {
+				s.markDown(a, err)
+				continue
+			}
 			errs = append(errs, fmt.Errorf("account %s: %w", a.name, err))
 			continue
 		}

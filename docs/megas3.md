@@ -17,6 +17,13 @@ S3 klient ──HTTP──► megas3 serve ──HTTPS──► MEGA
 - Har bir obyekt bo'laklarga (sukut bo'yicha 1 GB) bo'linadi. Har bir bo'lak **bo'sh joyi eng
   ko'p** akkauntning `MegaS3` papkasiga alohida fayl bo'lib yuklanadi. Akkaunt qo'shsangiz,
   ombor hajmi shuncha kattalashadi (bepul akkaunt 20 GB).
+- **Har bir bo'lak 3 ta har xil akkauntda saqlanadi** (`MEGAS3_COPIES`, sukut bo'yicha 3).
+  Nusxalarni MEGA o'zi yaratadi: bo'lakka vaqtinchalik ochiq havola qilinadi, boshqa
+  akkaunt uni import qiladi, keyin havola yopiladi. Trafik server orqali o'tmaydi, yuklab
+  olish limiti ham sarflanmaydi. Nusxalar yuklashdan keyin fonda, bir daqiqa ichida yaratiladi.
+  Bitta akkaunt bloklansa, fayllar qolgan nusxalardan o'qiladi va server yetishmayotgan
+  nusxani boshqa akkauntda qayta yaratadi. Har bir nusxa joy egallaydi: 3 ta nusxada
+  foydali hajm jami hajmning uchdan biriga teng.
 - Yuklash va o'qish oqim bilan: hech narsa serverda to'liq saqlanmaydi. MEGA faylni 1 MB'lik
   shifrlangan qismlarga bo'ladi. MegaS3 ularni parallel yuboradi va GET so'rovida faqat kerakli
   qismlarni oladi. Shuning uchun video istalgan joyidan ochiladi (HTTP Range).

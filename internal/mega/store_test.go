@@ -89,16 +89,16 @@ func TestPickTakesMostFreeAndReserves(t *testing.T) {
 		"a": {name: "a", total: 20 * gib, used: 15 * gib},
 		"b": {name: "b", total: 20 * gib, used: 10 * gib},
 	}, names: []string{"a", "b"}}
-	first, err := s.pick(6 * gib)
+	first, err := s.pick(6*gib, nil)
 	if err != nil || first.name != "b" {
 		t.Fatalf("first = %v, %v", first, err)
 	}
 	// b now has 4 GiB minus the spare free, a has 5 GiB minus the spare.
-	second, err := s.pick(3 * gib)
+	second, err := s.pick(3*gib, nil)
 	if err != nil || second.name != "a" {
 		t.Fatalf("second = %v, %v", second, err)
 	}
-	if _, err := s.pick(5 * gib); !errors.Is(err, ErrNoSpace) {
+	if _, err := s.pick(5*gib, nil); !errors.Is(err, ErrNoSpace) {
 		t.Fatalf("no account has 5 GiB left: %v", err)
 	}
 }
@@ -203,7 +203,7 @@ func TestDownAccountIsNotPicked(t *testing.T) {
 	}
 	s.accounts["b"].used = 10 << 30 // a is emptier
 	s.markDown(s.accounts["a"], gomega.EBLOCKED)
-	got, err := s.pick(1 << 20)
+	got, err := s.pick(1<<20, nil)
 	if err != nil || got.name != "b" {
 		t.Fatalf("picked %v, %v; want b", got, err)
 	}

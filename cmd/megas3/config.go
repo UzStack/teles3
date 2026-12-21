@@ -23,6 +23,7 @@ type config struct {
 	BackupInterval time.Duration
 	MaxUploads     int
 	Workers        int
+	Copies         int // copies of each blob kept in different accounts
 	LogLevel       slog.Level
 	TLSCert        string
 	TLSKey         string
@@ -124,6 +125,11 @@ func loadConfig() (config, error) {
 	}
 	c.MaxUploads, err = envInt("MEGAS3_MAX_UPLOADS", 4)
 	add(err)
+	c.Copies, err = envInt("MEGAS3_COPIES", 3)
+	add(err)
+	if c.Copies < 1 || c.Copies > 10 {
+		add(errors.New("MEGAS3_COPIES 1 dan 10 gacha bo'ladi"))
+	}
 	c.Workers, err = envInt("MEGAS3_WORKERS", 6)
 	add(err)
 	if c.Workers < 1 || c.Workers > 32 {

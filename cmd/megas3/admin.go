@@ -265,6 +265,7 @@ func runStatus(ctx context.Context, cfg config) error {
 		[2]string{"Server", stateText},
 		[2]string{"Manzil", cfg.endpoint()},
 		[2]string{"Ombor", fmt.Sprintf("%d ta fayl, %s, MEGA'da %d ta bo'lak", objects, ui.Bytes(bytes), stats.Blobs)},
+		[2]string{"Nusxalar", copiesText(ctx, cfg, store)},
 		[2]string{"Metadata zaxirasi", backupText},
 	))
 
@@ -295,6 +296,28 @@ func runStatus(ctx context.Context, cfg config) error {
 		ui.Warn("Chala yuklashlar: %d (tozalash: mc rm --incomplete --recursive --force <alias>/<bucket>)", stats.Incomplete)
 	}
 	return nil
+}
+
+// copiesText tells how many blobs have all their copies. It counts the
+// copies the refs record; one in a blocked account is replaced by the
+// server on its next pass.
+func copiesText(ctx context.Context, cfg config, store *meta.Store) string {
+	counts, err := store.BlobCopies(ctx)
+	if err != nil {
+		return "?"
+	}
+	total, full := 0, 0
+	for copies, n := range counts {
+		total += n
+		if copies >= cfg.Copies {
+			full += n
+		}
+	}
+	text := fmt.Sprintf("har bo'lak %d ta akkauntda", cfg.Copies)
+	if total > 0 && full < total {
+		text += fmt.Sprintf(" · %d/%d ta bo'lak to'liq, qolgani nusxalanmoqda", full, total)
+	}
+	return text
 }
 
 func runPublic(ctx context.Context, cfg config, args []string) error {
