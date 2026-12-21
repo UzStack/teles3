@@ -300,7 +300,7 @@ func PublicPrefixes(bucket, raw string) ([]string, error) {
 }
 
 // PublicPolicy is the policy `mc anonymous set download` makes for these
-// prefixes, so mc and `teles3 public` / `megas3 public` read each other's changes. No prefixes
+// prefixes, so mc and `teles3 public` read each other's changes. No prefixes
 // means no policy: it returns "".
 func PublicPolicy(bucket string, prefixes []string) string {
 	if len(prefixes) == 0 {

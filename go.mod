@@ -6,7 +6,6 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/gotd/contrib v0.26.0
 	github.com/gotd/td v0.180.0
-	github.com/t3rm1n4l/go-mega v0.0.0-20261202162641-a908fc347dec
 	golang.org/x/term v0.49.0
 	modernc.org/sqlite v1.64.0
 )

@@ -27,9 +27,7 @@ type Config struct {
 	Domain string
 	// CORSOrigins lists browser origins allowed to call the API; "*" allows any.
 	CORSOrigins []string
-	// ServerName goes in the Server response header.
-	ServerName string
-	Logger     *slog.Logger
+	Logger      *slog.Logger
 }
 
 type Server struct {
@@ -43,9 +41,6 @@ type Server struct {
 func New(cfg Config, m *meta.Store, b blob.Store) *Server {
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
-	}
-	if cfg.ServerName == "" {
-		cfg.ServerName = "TeleS3"
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -74,7 +69,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	rq := &request{w: w, r: r, q: parseQuery(r.URL.RawQuery), id: newID(8)}
 	w.Header().Set("x-amz-request-id", rq.id)
-	w.Header().Set("Server", s.cfg.ServerName)
+	w.Header().Set("Server", "TeleS3")
 	if s.applyCORS(w, r) && r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK) // preflight: browsers send it without credentials
 		return
