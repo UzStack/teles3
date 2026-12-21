@@ -1,0 +1,136 @@
+package mega
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// fakeFile serves pieces the way MEGA splits a file: 128 KiB, 256 KiB, ...
+// up to 1 MiB, then 1 MiB each. It uses small sizes to keep the test fast.
+type fakeFile struct {
+	data   []byte
+	starts []int64
+	fail   int
+}
+
+func newFakeFile(size int) *fakeFile {
+	f := &fakeFile{data: make([]byte, size), fail: -1}
+	for i := range f.data {
+		f.data[i] = byte(i * 7)
+	}
+	for p, i := int64(0), 1; p < int64(size); i++ {
+		f.starts = append(f.starts, p)
+		p += int64(min(i, 4) * 10)
+	}
+	return f
+}
+
+func (f *fakeFile) Chunks() int { return len(f.starts) }
+
+func (f *fakeFile) ChunkLocation(id int) (int64, int, error) {
+	end := int64(len(f.data))
+	if id+1 < len(f.starts) {
+		end = f.starts[id+1]
+	}
+	return f.starts[id], int(end - f.starts[id]), nil
+}
+
+func (f *fakeFile) DownloadChunk(id int) ([]byte, error) {
+	if id == f.fail {
+		return nil, errors.New("boom")
+	}
+	pos, n, _ := f.ChunkLocation(id)
+	return append([]byte(nil), f.data[pos:pos+int64(n)]...), nil
+}
+
+func TestReadPiecesEveryRange(t *testing.T) {
+	f := newFakeFile(173)
+	for _, workers := range []int{1, 3} {
+		for off := 0; off < len(f.data); off += 9 {
+			for _, n := range []int{1, 10, 37, len(f.data) - off} {
+				if off+n > len(f.data) {
+					continue
+				}
+				var buf bytes.Buffer
+				if err := readPieces(context.Background(), f, int64(off), int64(n), workers, &buf); err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(buf.Bytes(), f.data[off:off+n]) {
+					t.Fatalf("workers=%d off=%d n=%d: wrong bytes", workers, off, n)
+				}
+			}
+		}
+	}
+}
+
+func TestReadPiecesFailure(t *testing.T) {
+	f := newFakeFile(173)
+	f.fail = 2
+	var buf bytes.Buffer
+	if err := readPieces(context.Background(), f, 0, 173, 2, &buf); err == nil {
+		t.Fatal("a failed piece must fail the read")
+	}
+	if _, err := pieceAt(f, 173); err == nil {
+		t.Fatal("past the end must fail")
+	}
+}
+
+func TestPickTakesMostFreeAndReserves(t *testing.T) {
+	gib := int64(1 << 30)
+	s := &Store{accounts: map[string]*account{
+		"a": {name: "a", total: 20 * gib, used: 15 * gib},
+		"b": {name: "b", total: 20 * gib, used: 10 * gib},
+	}, names: []string{"a", "b"}}
+	first, err := s.pick(6 * gib)
+	if err != nil || first.name != "b" {
+		t.Fatalf("first = %v, %v", first, err)
+	}
+	// b now has 4 GiB minus the spare free, a has 5 GiB minus the spare.
+	second, err := s.pick(3 * gib)
+	if err != nil || second.name != "a" {
+		t.Fatalf("second = %v, %v", second, err)
+	}
+	if _, err := s.pick(5 * gib); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("no account has 5 GiB left: %v", err)
+	}
+}
+
+func TestBackupNames(t *testing.T) {
+	at := time.Date(2026, 12, 21, 9, 30, 5, 0, time.UTC)
+	name := backupName(at)
+	got, ok := backupAt(name)
+	if !ok || !got.Equal(at) {
+		t.Fatalf("%s -> %v %v", name, got, ok)
+	}
+	for _, other := range []string{"blob-ab.bin", "meta-x.db", "meta-20261221T093005Z.db.tmp"} {
+		if _, ok := backupAt(other); ok {
+			t.Fatalf("%s is not a backup", other)
+		}
+	}
+}
+
+func TestSessionsOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	if err := SaveSession(dir, "one", Session{Email: "a@b.c", SID: "sid", Key: []byte{1, 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if names, err := Accounts(dir); err != nil || len(names) != 1 || names[0] != "one" {
+		t.Fatalf("accounts = %v %v", names, err)
+	}
+	s, err := LoadSession(dir, "one")
+	if err != nil || s.SID != "sid" || !bytes.Equal(s.Key, []byte{1, 2}) {
+		t.Fatalf("session = %+v %v", s, err)
+	}
+	if _, err := LoadSession(dir, "two"); err == nil {
+		t.Fatal("missing session must fail")
+	}
+	if err := RemoveSession(dir, "one"); err != nil {
+		t.Fatal(err)
+	}
+	if names, _ := Accounts(dir); len(names) != 0 {
+		t.Fatalf("accounts after remove = %v", names)
+	}
+}

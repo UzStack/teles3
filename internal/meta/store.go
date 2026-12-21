@@ -1140,3 +1140,29 @@ func (s *Store) ReplicaCounts(ctx context.Context) (map[string]int64, error) {
 	}
 	return out, rows.Err()
 }
+
+// AccountUsage is how much live data one backend account holds.
+type AccountUsage struct {
+	Blobs int64
+	Bytes int64
+}
+
+// UsageByAccount groups live blobs by the account in their ref's "a" field.
+func (s *Store) UsageByAccount(ctx context.Context) (map[string]AccountUsage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(json_extract(ref, '$.a'), ''), COUNT(*), COALESCE(SUM(size), 0)
+		FROM blobs WHERE refcount > 0 GROUP BY 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]AccountUsage{}
+	for rows.Next() {
+		var name string
+		var u AccountUsage
+		if err := rows.Scan(&name, &u.Blobs, &u.Bytes); err != nil {
+			return nil, err
+		}
+		out[name] = u
+	}
+	return out, rows.Err()
+}

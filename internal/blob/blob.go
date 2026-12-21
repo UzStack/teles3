@@ -24,7 +24,7 @@ type Store interface {
 }
 
 // Disk keeps blobs as files in a directory. It is meant for tests and for
-// trying the S3 API without a Telegram account.
+// trying the S3 API without a storage account.
 type Disk struct {
 	Dir string
 }

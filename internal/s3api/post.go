@@ -26,7 +26,7 @@ import (
 
 const (
 	// postChunk is the blob size of a browser form upload. The form does not
-	// say how big the file is and Telegram needs the size before an upload
+	// say how big the file is and the backend needs the size before an upload
 	// starts, so each blob is read into memory first: one buffer per upload.
 	postChunk     = 16 << 20
 	maxPostFields = 1 << 20 // all form fields before the file together

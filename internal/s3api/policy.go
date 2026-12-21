@@ -20,7 +20,7 @@ const (
 )
 
 // publicActions are what a policy may open to anonymous users: reading only.
-// Anonymous writes would let anyone fill the owner's Telegram account.
+// Anonymous writes would let anyone fill the owner's storage accounts.
 var publicActions = map[string]bool{actionGetObject: true, actionListBucket: true, actionGetLocation: true}
 
 // bucketPolicy is the subset of the AWS policy language that
@@ -300,7 +300,7 @@ func PublicPrefixes(bucket, raw string) ([]string, error) {
 }
 
 // PublicPolicy is the policy `mc anonymous set download` makes for these
-// prefixes, so mc and `teles3 public` read each other's changes. No prefixes
+// prefixes, so mc and `teles3 public` / `megas3 public` read each other's changes. No prefixes
 // means no policy: it returns "".
 func PublicPolicy(bucket string, prefixes []string) string {
 	if len(prefixes) == 0 {

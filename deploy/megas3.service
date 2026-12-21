@@ -1,0 +1,22 @@
+[Unit]
+Description=MegaS3 - S3 gateway over MEGA
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=megas3
+EnvironmentFile=/etc/megas3/megas3.env
+ExecStart=/usr/local/bin/megas3 serve
+Restart=on-failure
+RestartSec=10
+# Allow the final metadata backup to finish on stop.
+TimeoutStopSec=3min
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/megas3
+
+[Install]
+WantedBy=multi-user.target

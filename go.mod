@@ -4,16 +4,17 @@ go 1.26.4
 
 require (
 	charm.land/bubbles/v2 v2.0.0
-	charm.land/bubbletea/v2 v2.0.2
 	charm.land/huh/v2 v2.0.3
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/gotd/contrib v0.26.0
 	github.com/gotd/td v0.180.0
+	github.com/t3rm1n4l/go-mega v0.0.0-20261202162641-a908fc347dec
 	golang.org/x/term v0.49.0
 	modernc.org/sqlite v1.64.0
 )
 
 require (
+	charm.land/bubbletea/v2 v2.0.2 // indirect
 	github.com/andybalholm/brotli v1.2.1 // indirect
 	github.com/atotto/clipboard v0.1.4 // indirect
 	github.com/catppuccin/go v0.2.0 // indirect

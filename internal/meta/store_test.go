@@ -232,3 +232,28 @@ func TestDeleteImportedIgnoresUploadedBlobs(t *testing.T) {
 		t.Fatalf("deleted %v, %v", deleted, err)
 	}
 }
+
+func TestUsageByAccount(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	if _, err := s.AddBlob(ctx, `{"a":"one","h":"x"}`, 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddBlob(ctx, `{"a":"one","h":"y"}`, 5); err != nil {
+		t.Fatal(err)
+	}
+	gone, err := s.AddBlob(ctx, `{"a":"two","h":"z"}`, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReleaseBlobs(ctx, []Blob{gone}); err != nil {
+		t.Fatal(err)
+	}
+	u, err := s.UsageByAccount(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u["one"] != (AccountUsage{Blobs: 2, Bytes: 15}) || len(u) != 1 {
+		t.Fatalf("usage = %v", u)
+	}
+}

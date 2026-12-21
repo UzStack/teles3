@@ -4,6 +4,9 @@ TeleS3 Amazon S3 API'sini taqdim etadigan Linux server. Fayllar o'zingizning
 Telegram akkauntingizdagi **yopiq kanalda** saqlanadi. Har qanday S3 klienti
 (AWS SDK, boto3, MinIO `mc`, rclone) unga oddiy S3 kabi ulanadi.
 
+> **MegaS3** — xuddi shu S3 server, lekin fayllar Telegram o'rniga bir yoki bir nechta
+> MEGA (mega.nz) akkauntida saqlanadi: `go build ./cmd/megas3`. Qo'llanma: [docs/megas3.md](docs/megas3.md).
+
 ## Qanday ishlaydi
 
 ```
