@@ -36,6 +36,7 @@ Akkauntlar:
   megas3 account [ls]             Akkauntlar va ulardagi bo'sh joy
   megas3 account login nom        Akkauntga qayta kirish (sessiya tugagan bo'lsa)
   megas3 account rm nom           Bo'sh akkauntni olib tashlash
+  megas3 account import < f.json  Ro'yxatdan ko'p akkaunt: [{"mail":"…","password":"…"}]
 
 Boshqaruv:
   megas3 status                   Server, akkauntlar, bucketlar va zaxira holati

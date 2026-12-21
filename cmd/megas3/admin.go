@@ -62,9 +62,11 @@ func runAccount(ctx context.Context, cfg config, args []string) error {
 			fmt.Println(n)
 		}
 		return err
+	case "import": // a JSON list on stdin
+		return runImport(ctx, cfg, os.Stdin)
 	case "add", "login", "rm", "remove":
 	default:
-		return errors.New("foydalanish: megas3 account [ls | add <nom> | login <nom> | rm <nom>]")
+		return errors.New("foydalanish: megas3 account [ls | add <nom> | login <nom> | rm <nom> | import < fayl.json]")
 	}
 	if len(args) != 2 {
 		return fmt.Errorf("foydalanish: megas3 account %s <nom>", args[0])

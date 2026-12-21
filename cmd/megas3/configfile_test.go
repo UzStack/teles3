@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"teles3/internal/mega"
 )
 
 func TestEnvFileKeepsCommentsAndOrder(t *testing.T) {
@@ -58,5 +62,23 @@ func TestValidPublicURL(t *testing.T) {
 		if (validPublicURL(v) == nil) != ok {
 			t.Errorf("%q: ok=%v", v, !ok)
 		}
+	}
+}
+
+func TestImportSkipsKnownAndBadEntries(t *testing.T) {
+	dir := t.TempDir()
+	if err := mega.SaveSession(dir, "m1", mega.Session{Email: "a@x.uz", SID: "s", Key: []byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	in := strings.NewReader(`[{"mail": "A@x.uz", "password": "p"}, {"mail": "bad", "password": "p"}]`)
+	err := runImport(context.Background(), config{DataDir: dir}, in)
+	if err == nil || !strings.Contains(err.Error(), "1 ta") {
+		t.Fatalf("one bad entry must be reported: %v", err)
+	}
+	if names, _ := mega.Accounts(dir); len(names) != 1 {
+		t.Fatalf("known email must not be added again: %v", names)
+	}
+	if err := runImport(context.Background(), config{DataDir: dir}, strings.NewReader("{")); err == nil {
+		t.Fatal("broken JSON must fail")
 	}
 }
