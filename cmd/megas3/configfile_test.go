@@ -56,15 +56,6 @@ func TestApplyConfigFileEnvironmentWins(t *testing.T) {
 	}
 }
 
-func TestValidPublicURL(t *testing.T) {
-	for v, ok := range map[string]bool{"": true, "https://s3.a.uz": true, "http://1.2.3.4:9000/": true,
-		"s3.a.uz": false, "ftp://a.uz": false, "https://a.uz/bucket": false} {
-		if (validPublicURL(v) == nil) != ok {
-			t.Errorf("%q: ok=%v", v, !ok)
-		}
-	}
-}
-
 func TestImportSkipsKnownAndBadEntries(t *testing.T) {
 	dir := t.TempDir()
 	if err := mega.SaveSession(dir, "m1", mega.Session{Email: "a@x.uz", SID: "s", Key: []byte{1}}); err != nil {

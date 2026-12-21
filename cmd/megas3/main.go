@@ -17,10 +17,14 @@ import (
 	"syscall"
 	"time"
 
+	"charm.land/lipgloss/v2"
+
 	"teles3/internal/blob"
 	"teles3/internal/mega"
 	"teles3/internal/meta"
 	"teles3/internal/s3api"
+
+	ui "teles3/internal/termui"
 )
 
 const usage = `megas3 - MEGA ustidagi S3 server
@@ -59,6 +63,7 @@ func main() {
 		fmt.Print(usage)
 		return
 	}
+	ui.SetAccent(lipgloss.Color("#D9272E")) // MEGA red
 	command, args := os.Args[1], os.Args[2:]
 	if command == "help" || command == "-h" || command == "--help" {
 		fmt.Print(usage)
@@ -67,14 +72,14 @@ func main() {
 	// init works before there is any valid configuration: it writes one.
 	if command == "init" {
 		if err := runInit(args); err != nil {
-			failLine("init: %v", err)
+			ui.Fail("init: %v", err)
 			os.Exit(1)
 		}
 		return
 	}
 	cfg, err := loadConfig()
 	if err != nil {
-		failLine("config: %v", err)
+		ui.Fail("config: %v", err)
 		os.Exit(2)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
@@ -99,7 +104,7 @@ func main() {
 	case "public":
 		err = runPublic(ctx, cfg, args)
 	default:
-		failLine("unknown command %q", command)
+		ui.Fail("unknown command %q", command)
 		fmt.Fprint(os.Stderr, "\n"+usage)
 		os.Exit(2)
 	}
@@ -108,7 +113,7 @@ func main() {
 		if command == "serve" {
 			log.Error(command+" failed", "err", err)
 		} else {
-			failLine("%s: %v", command, err)
+			ui.Fail("%s: %v", command, err)
 		}
 		os.Exit(1)
 	}
@@ -156,10 +161,10 @@ func runRestore(ctx context.Context, cfg config, args []string) error {
 		return err
 	}
 	for name, ferr := range failed {
-		warnLine("%s: %v", name, ferr)
+		ui.Warn("%s: %v", name, ferr)
 	}
 	tmp := path + ".restore"
-	step("Eng yangi zaxira qidirilmoqda va yuklab olinmoqda")
+	ui.Step("Eng yangi zaxira qidirilmoqda va yuklab olinmoqda")
 	at, from, err := store.DownloadLatestBackup(ctx, tmp)
 	if err != nil {
 		return err
@@ -179,7 +184,7 @@ func runRestore(ctx context.Context, cfg config, args []string) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	okLine("Metadata tiklandi (%s holati, %q akkauntidan): %s", at.Local().Format(time.DateTime), from, path)
+	ui.OK("Metadata tiklandi (%s holati, %q akkauntidan): %s", at.Local().Format(time.DateTime), from, path)
 	return nil
 }
 
@@ -225,7 +230,7 @@ func runServe(ctx context.Context, cfg config, log *slog.Logger) error {
 	}
 	defer store.Close()
 	for _, u := range megaStore.Usage() {
-		log.Info("MEGA account ready", "account", u.Name, "used", humanBytes(u.Used), "total", humanBytes(u.Total))
+		log.Info("MEGA account ready", "account", u.Name, "used", ui.Bytes(u.Used), "total", ui.Bytes(u.Total))
 	}
 	if err := recordAccounts(ctx, cfg, store, megaStore.Usage(), failed); err != nil {
 		log.Warn("record accounts", "err", err)

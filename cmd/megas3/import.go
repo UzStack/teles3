@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/lipgloss/v2"
-
 	"teles3/internal/mega"
+
+	ui "teles3/internal/termui"
 )
 
 // importedAccount is one entry of the list `megas3 account import` reads.
@@ -54,7 +54,7 @@ func runImport(ctx context.Context, cfg config, r io.Reader) error {
 		return name
 	}
 
-	t := newTable("#", "Email", "Natija")
+	t := ui.NewTable("#", "Email", "Natija")
 	var added, skipped, failed int
 	for i, acc := range list {
 		if err := ctx.Err(); err != nil {
@@ -65,21 +65,21 @@ func runImport(ctx context.Context, cfg config, r io.Reader) error {
 		switch {
 		case !emailAddress.MatchString(email) || acc.Password == "":
 			failed++
-			row(styleBad.Render("✗ email yoki parol yo'q"))
+			row(ui.Bad.Render("✗ email yoki parol yo'q"))
 			continue
 		case known[email] != "":
 			skipped++
-			row(styleMuted.Render("— allaqachon bor: " + known[email]))
+			row(ui.Muted.Render("— allaqachon bor: " + known[email]))
 			continue
 		}
-		step("%d/%d %s", i+1, len(list), email)
+		ui.Step("%d/%d %s", i+1, len(list), email)
 		sess, err := mega.Login(email, acc.Password, "")
 		if err != nil {
 			failed++
 			if errors.Is(err, mega.ErrTwoFactor) {
-				row(styleBad.Render("✗ 2FA yoqilgan: megas3 account add bilan qo'shing"))
+				row(ui.Bad.Render("✗ 2FA yoqilgan: megas3 account add bilan qo'shing"))
 			} else {
-				row(styleBad.Render("✗ " + err.Error()))
+				row(ui.Bad.Render("✗ " + err.Error()))
 			}
 			continue
 		}
@@ -89,14 +89,14 @@ func runImport(ctx context.Context, cfg config, r io.Reader) error {
 		}
 		known[email] = name
 		added++
-		row(styleGood.Render("✓ qo'shildi: " + name))
+		row(ui.Good.Render("✓ qo'shildi: " + name))
 		// Logins one after another look less like abuse to MEGA.
 		time.Sleep(2 * time.Second)
 	}
-	lipgloss.Println(t.Render())
-	okLine("Qo'shildi: %d, bor edi: %d, xato: %d", added, skipped, failed)
+	ui.Print(t.Render())
+	ui.OK("Qo'shildi: %d, bor edi: %d, xato: %d", added, skipped, failed)
 	if added > 0 {
-		hint("Yangi akkauntlar server qayta ishga tushganda ishlatiladi", "systemctl restart megas3")
+		ui.Hint("Yangi akkauntlar server qayta ishga tushganda ishlatiladi", "systemctl restart megas3")
 	}
 	if failed > 0 {
 		return fmt.Errorf("%d ta akkaunt qo'shilmadi", failed)

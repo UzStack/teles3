@@ -22,21 +22,16 @@ func TestEnvFileKeepsCommentsAndOrder(t *testing.T) {
 	f.Set("TELES3_API_ID", "2")
 	f.Set("TELES3_PUBLIC_URL", "")
 	f.Set("TELES3_ACCESS_KEY", "has space")
-	f.setKept("TELES3_INBOX_BUCKET", "", "inbox")
 	if err := f.Write(path, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(path)
-	want := "# my notes\nTELES3_API_ID=2\n\n#TELES3_LISTEN=0.0.0.0:9000\nTELES3_ACCESS_KEY=\"has space\"\nTELES3_INBOX_BUCKET=\n"
+	want := "# my notes\nTELES3_API_ID=2\n\n#TELES3_LISTEN=0.0.0.0:9000\nTELES3_ACCESS_KEY=\"has space\"\n"
 	if string(got) != want {
 		t.Fatalf("file:\n%s\nwant:\n%s", got, want)
 	}
 	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", info.Mode())
-	}
-	f.setKept("TELES3_INBOX_BUCKET", "inbox", "inbox")
-	if _, ok := f.lookup("TELES3_INBOX_BUCKET"); ok {
-		t.Fatal("default value written")
 	}
 }
 
@@ -54,14 +49,5 @@ func TestApplyConfigFileEnvironmentWins(t *testing.T) {
 	}
 	if err := applyConfigFile(filepath.Join(t.TempDir(), "missing")); err != nil {
 		t.Fatal("a missing file is no error")
-	}
-}
-
-func TestValidPublicURL(t *testing.T) {
-	for v, ok := range map[string]bool{"": true, "https://s3.a.uz": true, "http://1.2.3.4:9000/": true,
-		"s3.a.uz": false, "ftp://a.uz": false, "https://a.uz/bucket": false} {
-		if (validPublicURL(v) == nil) != ok {
-			t.Errorf("%q: ok=%v", v, !ok)
-		}
 	}
 }

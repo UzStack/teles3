@@ -35,27 +35,24 @@ S3 klient ──HTTP──► teles3 serve ──MTProto──► Telegram
 - Metadata bazasi (`meta.db`) har 10 daqiqada (o'zgarish bo'lsa) Telegram kanallariga
   zaxiralanadi va pin qilinadi.
 
-## Tez o'rnatish: `teles3 setup`
+## Tez boshlash
 
-Go 1.24+ kerak:
+Go 1.26+ kerak:
 
 ```bash
-git clone <repo> teles3 && cd teles3
-go build -o teles3 ./cmd/teles3
-sudo ./teles3 setup
+git clone https://github.com/UzStack/teles3 && cd teles3
+go build -o teles3 ./cmd/teles3 && sudo install teles3 /usr/local/bin/
+teles3 init          # API ID/hash so'raladi, S3 kalitlari avtomatik yaratiladi
+teles3 login         # telefon raqam, kod va (bo'lsa) 2FA parol
+teles3 serve
+teles3 connect       # mc / aws / boto3 uchun tayyor buyruqlar
 ```
 
-Terminalda o'rnatish ustasi ochiladi: API ID/hash, manzil, S3 kalitlari (avtomatik yaratiladi),
-Telegram'ga kirish (raqam, kod, 2FA parol) — hammasi formada, fayllarni qo'lda ochish shart emas.
-`root` sifatida systemd bor serverda u to'liq xizmat o'rnatadi: `teles3` foydalanuvchisi,
-`/var/lib/teles3`, `/etc/teles3/teles3.env`, `/usr/local/bin/teles3`, systemd xizmati va
-ishga tushiradi. Oddiy foydalanuvchida sozlamalar `~/.config/teles3/teles3.env` ga yoziladi.
+`init` parametrlari: `-api-id`, `-api-hash`, `-listen 0.0.0.0:9000`,
+`-public-url https://s3.example.uz`, `-data-dir`. Sozlamalar `~/.config/teles3/teles3.env`
+ga yoziladi; server o'rnatilganda `/etc/teles3/teles3.env` o'qiladi.
 
-Keyin `teles3` (yoki `teles3 setup`) **boshqaruv paneli**ni ochadi: holat, ulanish ma'lumotlari
-(mc / aws / boto3 buyruqlari tayyor), yordamchi va zaxira akkauntlar, ochiq joylar, sozlamalar,
-S3 kalitlarini yangilash, serverni qayta ishga tushirish va loglar.
-
-Quyidagi bo'limlar xuddi shuni qo'lda qilish yo'lini tushuntiradi.
+Quyidagi bo'limlar xuddi shuni batafsil tushuntiradi.
 
 ## 1. Telegram API kaliti
 

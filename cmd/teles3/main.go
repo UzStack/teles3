@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"golang.org/x/term"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	ui "teles3/internal/termui"
 	"time"
 
 	"teles3/internal/blob"
@@ -26,60 +26,59 @@ import (
 
 const usage = `teles3 - Telegram ustidagi S3 server
 
-Buyruqlar:
-  teles3 [setup]                  O'rnatish ustasi va boshqaruv paneli (terminalda)
+Boshlash:
+  teles3 init [-listen 0.0.0.0:9000] [-public-url https://s3.example.uz]
+                                  Sozlamalar faylini kalitlari bilan yaratish
   teles3 login [nom]              Telegram akkauntga kirish (nom sukut bo'yicha: main)
-  teles3 logout [nom]             Akkaunt sessiyasini yopish
   teles3 serve                    S3 serverni ishga tushirish
-  teles3 presign [-expires 1h] [-method GET] bucket/kalit
-                                  Vaqtinchalik havola (masalan video uchun)
-  teles3 restore [-from nom] [-force]
-                                  Metadata bazasini Telegram'dagi zaxiradan tiklash
+  teles3 connect                  Ulanish ma'lumotlari (mc, aws, boto3)
+
+Akkauntlar:
+  teles3 helper [ls | add nom | rm nom]
+                                  Yordamchi akkauntlar (yuklash va o'qishni tezlatadi)
+  teles3 backup [ls | add nom | rm nom]
+                                  Faqat zaxira saqlovchi akkauntlar
+  teles3 logout [nom]             Akkaunt sessiyasini yopish
   teles3 promote nom              Asosiy akkaunt yo'qolganda zaxira akkauntni asosiy qilish
+
+Boshqaruv:
   teles3 status                   Server, akkauntlar, bucketlar va zaxira holati
   teles3 public [ls]              Ochiq (havolasiz o'qiladigan) joylar
   teles3 public add bucket[/yo'l] Bucket, papka (oxiri /) yoki faylni ochiq qilish
   teles3 public rm bucket[/yo'l]  Ochiqlikni olib tashlash
-  teles3 helper [ls]              Yordamchi akkauntlar
-  teles3 helper add nom           Yordamchi akkaunt qo'shish (kerak bo'lsa login qiladi)
-  teles3 helper rm nom            Yordamchi akkauntni olib tashlash
-  teles3 backup [ls]              Faqat zaxira saqlovchi akkauntlar
-  teles3 backup add nom           Zaxira akkaunt qo'shish (kerak bo'lsa login qiladi)
-  teles3 backup rm nom            Zaxira akkauntni olib tashlash
+  teles3 presign [-expires 1h] [-method GET] bucket/kalit
+                                  Vaqtinchalik havola (masalan video uchun)
+  teles3 restore [-from nom] [-force]
+                                  Metadata bazasini Telegram'dagi zaxiradan tiklash
 
-Har bir akkaunt (asosiy, yordamchi, zaxira) o'zining "TeleS3 Backup" kanalida
-har bir faylning nusxasini saqlaydi: Telegram forward qiladi, qayta yuklanmaydi.
+Har bir akkaunt o'zining "TeleS3 Backup" kanalida har bir faylning nusxasini
+saqlaydi: Telegram forward qiladi, qayta yuklanmaydi.
 
-Sozlamalar faylda (teles3 setup yozadi): serverda /etc/teles3/teles3.env,
-aks holda ~/.config/teles3/teles3.env. TELES3_* muhit o'zgaruvchilari ustun turadi.
+Sozlamalar: /etc/teles3/teles3.env bo'lsa o'sha, aks holda
+~/.config/teles3/teles3.env. TELES3_* muhit o'zgaruvchilari ustun turadi.
 `
 
-// exitCancelled tells the setup panel that the person left a form in a
-// child command: not a failure to report.
-const exitCancelled = 3
-
 func main() {
-	command := "setup"
-	if len(os.Args) >= 2 {
-		command = os.Args[1]
-	} else if !term.IsTerminal(int(os.Stdin.Fd())) {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+	if len(os.Args) < 2 {
+		fmt.Print(usage)
+		return
 	}
-	// setup works before there is any valid configuration: it writes one.
-	if command == "setup" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err := runSetup(ctx)
-		stop()
-		if err != nil && !errors.Is(err, errCancelled) {
-			failLine("%v", err)
+	command, args := os.Args[1], os.Args[2:]
+	if command == "help" || command == "-h" || command == "--help" {
+		fmt.Print(usage)
+		return
+	}
+	// init works before there is any valid configuration: it writes one.
+	if command == "init" {
+		if err := runInit(args); err != nil {
+			ui.Fail("init: %v", err)
 			os.Exit(1)
 		}
 		return
 	}
 	cfg, err := loadConfig()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "config:", err)
+		ui.Fail("config: %v", err)
 		os.Exit(2)
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
@@ -88,7 +87,6 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	args := os.Args[2:]
 	switch command {
 	case "login":
 		err = runLogin(ctx, cfg, accountArg(args, cfg.PrimaryAccount))
@@ -96,6 +94,8 @@ func main() {
 		err = runLogout(ctx, cfg, accountArg(args, cfg.PrimaryAccount))
 	case "serve":
 		err = runServe(ctx, cfg, log)
+	case "connect":
+		err = runConnect(cfg)
 	case "presign":
 		err = runPresign(cfg, args)
 	case "restore":
@@ -110,20 +110,15 @@ func main() {
 		err = helperRole.run(ctx, cfg, args)
 	case "backup":
 		err = backupRole.run(ctx, cfg, args)
-	case "help", "-h", "--help":
-		fmt.Print(usage)
-		return
 	default:
-		fmt.Fprint(os.Stderr, usage)
+		ui.Fail("noma'lum buyruq %q", command)
+		fmt.Fprint(os.Stderr, "\n"+usage)
 		os.Exit(2)
-	}
-	if errors.Is(err, errCancelled) {
-		os.Exit(exitCancelled)
 	}
 	if err != nil {
 		// serve logs for journald; commands talk to a person (or the panel).
 		if command != "serve" {
-			failLine("%s: %v", command, err)
+			ui.Fail("%s: %v", command, err)
 		} else {
 			log.Error(command+" failed", "err", err)
 		}

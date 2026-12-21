@@ -7,16 +7,14 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
-
-	"charm.land/lipgloss/v2"
 
 	"teles3/internal/mega"
 	"teles3/internal/meta"
-	"teles3/internal/s3api"
+	"teles3/internal/public"
+
+	ui "teles3/internal/termui"
 )
 
 // accountStateKey + name holds the account's quota as the server last saw
@@ -56,12 +54,6 @@ func runAccount(ctx context.Context, cfg config, args []string) error {
 	switch args[0] {
 	case "ls", "list":
 		return listAccounts(ctx, cfg)
-	case "names": // for the setup panel's pickers
-		names, err := mega.Accounts(cfg.DataDir)
-		for _, n := range names {
-			fmt.Println(n)
-		}
-		return err
 	case "import": // a JSON list on stdin
 		return runImport(ctx, cfg, os.Stdin)
 	case "add", "login", "rm", "remove":
@@ -117,7 +109,7 @@ func removeAccount(ctx context.Context, cfg config, name string) error {
 			return err
 		}
 		if u := usage[name]; u.Blobs > 0 {
-			return fmt.Errorf("%s da %d ta bo'lak (%s) ma'lumot bor: avval o'sha fayllarni o'chiring, aks holda ular o'qilmay qoladi", name, u.Blobs, humanBytes(u.Bytes))
+			return fmt.Errorf("%s da %d ta bo'lak (%s) ma'lumot bor: avval o'sha fayllarni o'chiring, aks holda ular o'qilmay qoladi", name, u.Blobs, ui.Bytes(u.Bytes))
 		}
 		if err := store.DeleteSetting(ctx, accountStateKey+name); err != nil {
 			return err
@@ -185,7 +177,7 @@ func accountsTable(ctx context.Context, cfg config, store *meta.Store) (string, 
 			return "", 0, err
 		}
 	}
-	t := newTable("Akkaunt", "Email", "MegaS3 ma'lumoti", "MEGA band / jami", "Bo'sh")
+	t := ui.NewTable("Akkaunt", "Email", "MegaS3 ma'lumoti", "MEGA band / jami", "Bo'sh")
 	for _, n := range names {
 		st, ok := states[n]
 		email := st.Email
@@ -194,21 +186,21 @@ func accountsTable(ctx context.Context, cfg config, store *meta.Store) (string, 
 				email = sess.Email
 			}
 		}
-		held := fmt.Sprintf("%d fayl, %s", usage[n].Blobs, humanBytes(usage[n].Bytes))
+		held := fmt.Sprintf("%d fayl, %s", usage[n].Blobs, ui.Bytes(usage[n].Bytes))
 		switch {
 		case !ok:
-			t.Row(n, email, held, styleWarn.Render("server hali ko'rmagan"), "-")
+			t.Row(n, email, held, ui.Caution.Render("server hali ko'rmagan"), "-")
 		case st.Error != "":
-			t.Row(n, email, held, styleBad.Render("kirolmadi: "+st.Error), "-")
+			t.Row(n, email, held, ui.Bad.Render("kirolmadi: "+st.Error), "-")
 		default:
 			free := st.Total - st.Used
-			freeText := humanBytes(free)
+			freeText := ui.Bytes(free)
 			if free < 1<<30 {
-				freeText = styleWarn.Render(freeText)
+				freeText = ui.Caution.Render(freeText)
 			} else {
-				freeText = styleGood.Render(freeText)
+				freeText = ui.Good.Render(freeText)
 			}
-			t.Row(n, email, held, humanBytes(st.Used)+" / "+humanBytes(st.Total), freeText)
+			t.Row(n, email, held, ui.Bytes(st.Used)+" / "+ui.Bytes(st.Total), freeText)
 		}
 	}
 	return t.Render(), len(names), nil
@@ -230,8 +222,8 @@ func listAccounts(ctx context.Context, cfg config) error {
 		fmt.Println("MEGA akkaunt yo'q. Qo'shish: megas3 account add <nom>")
 		return nil
 	}
-	_, err = lipgloss.Println(table)
-	return err
+	ui.Print(table)
+	return nil
 }
 
 func runStatus(ctx context.Context, cfg config) error {
@@ -250,11 +242,11 @@ func runStatus(ctx context.Context, cfg config) error {
 	}
 
 	state, up := serverState(ctx, cfg)
-	stateText := styleGood.Render("● " + state)
+	stateText := ui.Good.Render("● " + state)
 	if !up {
-		stateText = styleBad.Render("● " + state)
+		stateText = ui.Bad.Render("● " + state)
 	}
-	backupText := styleWarn.Render("hali yo'q")
+	backupText := ui.Caution.Render("hali yo'q")
 	if at, err := store.Setting(ctx, backupAtKey); err == nil {
 		if t, err := time.Parse(time.RFC3339, at); err == nil {
 			backupText = fmt.Sprintf("%s (%s oldin)", t.Local().Format("02.01.2006 15:04"), time.Since(t).Round(time.Minute))
@@ -265,10 +257,10 @@ func runStatus(ctx context.Context, cfg config) error {
 		objects += b.Objects
 		bytes += b.Bytes
 	}
-	lipgloss.Println(panel("MegaS3 holati",
+	ui.Print(ui.Panel("MegaS3 holati",
 		[2]string{"Server", stateText},
 		[2]string{"Manzil", cfg.endpoint()},
-		[2]string{"Ombor", fmt.Sprintf("%d ta fayl, %s, MEGA'da %d ta bo'lak", objects, humanBytes(bytes), stats.Blobs)},
+		[2]string{"Ombor", fmt.Sprintf("%d ta fayl, %s, MEGA'da %d ta bo'lak", objects, ui.Bytes(bytes), stats.Blobs)},
 		[2]string{"Metadata zaxirasi", backupText},
 	))
 
@@ -277,166 +269,37 @@ func runStatus(ctx context.Context, cfg config) error {
 		return err
 	}
 	if n == 0 {
-		warnLine("MEGA akkaunt yo'q: megas3 account add <nom>")
+		ui.Warn("MEGA akkaunt yo'q: megas3 account add <nom>")
 	} else {
-		lipgloss.Println(table)
+		ui.Print(table)
 	}
 
 	if len(stats.Buckets) == 0 {
-		lipgloss.Println(styleMuted.Render("Bucket hali yo'q. Yaratish: mc mb megas3/<nom>"))
+		ui.Print(ui.Muted.Render("Bucket hali yo'q. Yaratish: mc mb megas3/<nom>"))
 	} else {
-		buckets := newTable("Bucket", "Fayllar", "Hajmi", "Ochiq")
+		buckets := ui.NewTable("Bucket", "Fayllar", "Hajmi", "Ochiq")
 		for _, b := range stats.Buckets {
-			buckets.Row(b.Name, strconv.FormatInt(b.Objects, 10), humanBytes(b.Bytes), publicSummary(b.Name, policies[b.Name]))
+			buckets.Row(b.Name, strconv.FormatInt(b.Objects, 10), ui.Bytes(b.Bytes), public.Summary(b.Name, policies[b.Name]))
 		}
-		lipgloss.Println(buckets.Render())
+		ui.Print(buckets.Render())
 	}
 
 	if stats.Garbage > 0 {
-		warnLine("%d ta bo'lak MEGA'dan o'chirilishi kutilmoqda", stats.Garbage)
+		ui.Warn("%d ta bo'lak MEGA'dan o'chirilishi kutilmoqda", stats.Garbage)
 	}
 	if stats.Incomplete > 0 {
-		warnLine("Chala yuklashlar: %d (tozalash: mc rm --incomplete --recursive --force <alias>/<bucket>)", stats.Incomplete)
+		ui.Warn("Chala yuklashlar: %d (tozalash: mc rm --incomplete --recursive --force <alias>/<bucket>)", stats.Incomplete)
 	}
 	return nil
 }
 
-func publicSummary(bucket, raw string) string {
-	if raw == "" {
-		return "-"
-	}
-	prefixes, err := s3api.PublicPrefixes(bucket, raw)
-	switch {
-	case err != nil:
-		return "?"
-	case slices.Contains(prefixes, ""):
-		return "hammasi"
-	case len(prefixes) == 1 && len(prefixes[0]) <= 30:
-		return prefixes[0]
-	}
-	return fmt.Sprintf("%d ta joy", len(prefixes))
-}
-
 func runPublic(ctx context.Context, cfg config, args []string) error {
-	if len(args) == 0 {
-		args = []string{"ls"}
-	}
 	store, err := openMeta(cfg)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
-	switch args[0] {
-	case "ls", "list":
-		return listPublic(ctx, cfg, store, false)
-	case "names": // for the setup panel's pickers
-		return listPublic(ctx, cfg, store, true)
-	case "add", "rm", "remove":
-	default:
-		return errors.New("foydalanish: megas3 public [ls | add bucket[/yo'l] | rm bucket[/yo'l]]")
-	}
-	if len(args) != 2 {
-		return fmt.Errorf("foydalanish: megas3 public %s bucket[/papka/ | /fayl]", args[0])
-	}
-	bucket, prefix, _ := strings.Cut(strings.TrimPrefix(args[1], "/"), "/")
-	if !s3api.ValidBucketName(bucket) {
-		return fmt.Errorf("%q bucket nomi emas", bucket)
-	}
-	current, err := publicPrefixes(ctx, store, bucket)
-	if err != nil {
-		return err
-	}
-	if args[0] == "add" {
-		if slices.Contains(current, prefix) {
-			fmt.Println("Allaqachon ochiq:", publicURL(cfg, bucket, prefix))
-			return nil
-		}
-		if err := setPublic(ctx, store, bucket, append(current, prefix)); err != nil {
-			return err
-		}
-		fmt.Println("Ochiq qilindi, havolasiz ham o'qiladi:", publicURL(cfg, bucket, prefix))
-		return nil
-	}
-	if !slices.Contains(current, prefix) {
-		return fmt.Errorf("%s alohida ochiq emas; bu bucketda ochiqlari: %v", args[1], current)
-	}
-	if err := setPublic(ctx, store, bucket, slices.DeleteFunc(current, func(p string) bool { return p == prefix })); err != nil {
-		return err
-	}
-	fmt.Println("Yopildi:", args[1])
-	return nil
-}
-
-func publicPrefixes(ctx context.Context, store *meta.Store, bucket string) ([]string, error) {
-	raw, err := store.BucketPolicy(ctx, bucket)
-	if errors.Is(err, meta.ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s3api.PublicPrefixes(bucket, raw)
-}
-
-func setPublic(ctx context.Context, store *meta.Store, bucket string, prefixes []string) error {
-	policy := s3api.PublicPolicy(bucket, prefixes)
-	if policy == "" {
-		return store.DeleteBucketPolicy(ctx, bucket)
-	}
-	if err := store.SetBucketPolicy(ctx, bucket, policy); err != nil {
-		if errors.Is(err, meta.ErrNoSuchBucket) {
-			return fmt.Errorf("%s degan bucket yo'q", bucket)
-		}
-		return err
-	}
-	return nil
-}
-
-// listPublic shows every public place with its link; names prints only
-// bucket/path lines.
-func listPublic(ctx context.Context, cfg config, store *meta.Store, names bool) error {
-	policies, err := store.BucketPolicies(ctx)
-	if err != nil {
-		return err
-	}
-	if len(policies) == 0 {
-		if !names {
-			fmt.Println("Hech narsa ochiq emas. Ochish: megas3 public add bucket/papka/")
-		}
-		return nil
-	}
-	buckets := make([]string, 0, len(policies))
-	for b := range policies {
-		buckets = append(buckets, b)
-	}
-	slices.Sort(buckets)
-	t := newTable("Ochiq joy", "Havola")
-	for _, b := range buckets {
-		prefixes, err := s3api.PublicPrefixes(b, policies[b])
-		if err != nil {
-			t.Row(b, "qoida noto'g'ri: "+err.Error())
-			continue
-		}
-		for _, p := range prefixes {
-			if names {
-				fmt.Println(b + "/" + p)
-				continue
-			}
-			t.Row(b+"/"+p, publicURL(cfg, b, p))
-		}
-	}
-	if !names {
-		_, err = lipgloss.Println(t.Render())
-	}
-	return err
-}
-
-func publicURL(cfg config, bucket, prefix string) string {
-	u := cfg.endpoint() + "/" + bucket + "/" + prefix
-	if prefix == "" || strings.HasSuffix(prefix, "/") {
-		u += "*"
-	}
-	return u
+	return public.Run(ctx, store, "megas3", cfg.endpoint(), args)
 }
 
 // serverState tells whether something answers on the listen address.
@@ -458,17 +321,4 @@ func serverState(ctx context.Context, cfg config) (string, bool) {
 	}
 	resp.Body.Close()
 	return "ishlayapti (" + cfg.Listen + ")", true
-}
-
-func humanBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for m := n / unit; m >= unit; m /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }

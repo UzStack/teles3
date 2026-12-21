@@ -11,9 +11,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	ui "teles3/internal/termui"
 	"time"
 
 	"teles3/internal/meta"
+	"teles3/internal/public"
 	"teles3/internal/s3api"
 )
 
@@ -276,7 +278,7 @@ func (c *channelCommands) describe(ctx context.Context, obj meta.Object) (string
 	}
 	b.WriteString("<blockquote>")
 	fmt.Fprintf(&b, "📦 Joyi: %s\n", code(objectPath(obj.Bucket, obj.Key)))
-	fmt.Fprintf(&b, "⚖️ Hajmi: <b>%s</b> (%s bayt)\n", humanBytes(obj.Size), digits(obj.Size))
+	fmt.Fprintf(&b, "⚖️ Hajmi: <b>%s</b> (%s bayt)\n", ui.Bytes(obj.Size), digits(obj.Size))
 	fmt.Fprintf(&b, "🗂 Turi: %s\n", esc(contentType))
 	fmt.Fprintf(&b, "🕒 Sana: %s\n", when(obj.ModifiedAt))
 	fmt.Fprintf(&b, "🔖 ETag: %s", code(obj.ETag))
@@ -303,11 +305,11 @@ func (c *channelCommands) describe(ctx context.Context, obj meta.Object) (string
 		b.WriteString("\n<b>Metadata</b>\n" + strings.Join(extra, "\n"))
 	}
 
-	public, err := isPublic(ctx, c.store, obj.Bucket, obj.Key)
+	open, err := isPublic(ctx, c.store, obj.Bucket, obj.Key)
 	if err != nil {
 		return "", err
 	}
-	if public {
+	if open {
 		b.WriteString("\n\n🌐 <b>Ochiq havola</b>\n" + link(objectURL(c.cfg, obj.Bucket, obj.Key)))
 	} else {
 		b.WriteString("\n\n🔒 Yopiq. Havola: <code>share download</code> · ochish: <code>public</code>")
@@ -327,7 +329,7 @@ func (c *channelCommands) ls(ctx context.Context, in call) (string, error) {
 		var b strings.Builder
 		b.WriteString("🪣 <b>Bucketlar</b>\n")
 		for _, s := range stats.Buckets {
-			fmt.Fprintf(&b, "\n%s — %d ta, %s", code(s.Name+"/"), s.Objects, humanBytes(s.Bytes))
+			fmt.Fprintf(&b, "\n%s — %d ta, %s", code(s.Name+"/"), s.Objects, ui.Bytes(s.Bytes))
 		}
 		return b.String(), nil
 	}
@@ -378,14 +380,14 @@ func (c *channelCommands) ls(ctx context.Context, in call) (string, error) {
 		if lines == maxListLines {
 			break
 		}
-		fmt.Fprintf(&b, "\n📁 %s — %d ta, %s", code(n+"/"), folders[n].count, humanBytes(folders[n].size))
+		fmt.Fprintf(&b, "\n📁 %s — %d ta, %s", code(n+"/"), folders[n].count, ui.Bytes(folders[n].size))
 		lines++
 	}
 	for _, f := range files {
 		if lines == maxListLines {
 			break
 		}
-		fmt.Fprintf(&b, "\n📄 %s — %s", code(strings.TrimPrefix(f.Key, prefix)), humanBytes(f.Size))
+		fmt.Fprintf(&b, "\n📄 %s — %s", code(strings.TrimPrefix(f.Key, prefix)), ui.Bytes(f.Size))
 		lines++
 	}
 	if hidden := len(names) + len(files) - lines; hidden > 0 {
@@ -406,7 +408,7 @@ func (c *channelCommands) du(ctx context.Context, in call) (string, error) {
 			size += s.Bytes
 		}
 		return fmt.Sprintf("📊 <b>Jami</b>\n<blockquote>%d ta bucket\n%s ta fayl\n<b>%s</b> (%s bayt)</blockquote>",
-			len(stats.Buckets), digits(count), humanBytes(size), digits(size)), nil
+			len(stats.Buckets), digits(count), ui.Bytes(size), digits(size)), nil
 	}
 	bucket, prefix, err := parsePath(in.args[0])
 	if err != nil {
@@ -421,7 +423,7 @@ func (c *channelCommands) du(ctx context.Context, in call) (string, error) {
 		size += k.Size
 	}
 	return fmt.Sprintf("📊 <b>%s</b>\n<blockquote>%s ta fayl\n<b>%s</b> (%s bayt)</blockquote>",
-		esc(objectPath(bucket, prefix)), digits(int64(len(keys))), humanBytes(size), digits(size)), nil
+		esc(objectPath(bucket, prefix)), digits(int64(len(keys))), ui.Bytes(size), digits(size)), nil
 }
 
 // parseExpiry reads "30m", "24h" or "7d".
@@ -620,7 +622,7 @@ func (c *channelCommands) copyMove(ctx context.Context, in call, move bool) (str
 			icon, verb, code(objectPath(plan[0][0], plan[0][1])), code(objectPath(plan[0][2], plan[0][3]))), nil
 	}
 	return fmt.Sprintf("%s <b>%s: %d ta fayl</b> (%s)\n→ %s\n<i>Qayta yuklanmadi: o'sha Telegram xabarlari ishlatiladi.</i>",
-		icon, verb, len(plan), humanBytes(size), code(objectPath(plan[0][2], path.Dir(plan[0][3])+"/"))), nil
+		icon, verb, len(plan), ui.Bytes(size), code(objectPath(plan[0][2], path.Dir(plan[0][3])+"/"))), nil
 }
 
 func (c *channelCommands) rm(ctx context.Context, in call) (string, error) {
@@ -745,12 +747,12 @@ func (c *channelCommands) public(ctx context.Context, in call) (string, error) {
 	var b strings.Builder
 	b.WriteString("🌐 <b>Ochiq qilindi</b>")
 	for _, t := range targets {
-		prefixes, err := publicPrefixes(ctx, c.store, t[0])
+		prefixes, err := public.Prefixes(ctx, c.store, t[0])
 		if err != nil {
 			return "", err
 		}
 		if !slices.Contains(prefixes, t[1]) {
-			if err := setPublic(ctx, c.store, t[0], append(prefixes, t[1])); err != nil {
+			if err := public.Set(ctx, c.store, t[0], append(prefixes, t[1])); err != nil {
 				return "", err
 			}
 		}
@@ -772,14 +774,14 @@ func (c *channelCommands) private(ctx context.Context, in call) (string, error) 
 	var b strings.Builder
 	b.WriteString("🔒 <b>Yopildi</b>")
 	for _, t := range targets {
-		prefixes, err := publicPrefixes(ctx, c.store, t[0])
+		prefixes, err := public.Prefixes(ctx, c.store, t[0])
 		if err != nil {
 			return "", err
 		}
 		line := code(objectPath(t[0], t[1]))
 		if slices.Contains(prefixes, t[1]) {
 			prefixes = slices.DeleteFunc(prefixes, func(p string) bool { return p == t[1] })
-			if err := setPublic(ctx, c.store, t[0], prefixes); err != nil {
+			if err := public.Set(ctx, c.store, t[0], prefixes); err != nil {
 				return "", err
 			}
 		} else {

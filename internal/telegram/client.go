@@ -4,16 +4,13 @@
 package telegram
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/gotd/contrib/middleware/floodwait"
@@ -21,7 +18,6 @@ import (
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/auth"
 	"github.com/gotd/td/tg"
-	"golang.org/x/term"
 )
 
 type Config struct {
@@ -141,11 +137,6 @@ func StartAccounts(ctx context.Context, cfg Config, names []string, log *slog.Lo
 	return accounts, wait, errors.Join(errs...)
 }
 
-// Login signs in interactively from the terminal, line by line.
-func Login(ctx context.Context, c *telegram.Client, in io.Reader, out io.Writer) (*tg.User, error) {
-	return LoginWith(ctx, c, &terminalAuth{in: bufio.NewReader(in), out: out})
-}
-
 // LoginWith signs in, asking a for the phone, code and password.
 func LoginWith(ctx context.Context, c *telegram.Client, a auth.UserAuthenticator) (*tg.User, error) {
 	status, err := c.Auth().Status(ctx)
@@ -159,48 +150,4 @@ func LoginWith(ctx context.Context, c *telegram.Client, a auth.UserAuthenticator
 		return nil, err
 	}
 	return c.Self(ctx)
-}
-
-type terminalAuth struct {
-	in  *bufio.Reader
-	out io.Writer
-}
-
-func (t *terminalAuth) ask(prompt string) (string, error) {
-	fmt.Fprint(t.out, prompt)
-	line, err := t.in.ReadString('\n')
-	if err != nil && line == "" {
-		return "", err
-	}
-	return strings.TrimSpace(line), nil
-}
-
-func (t *terminalAuth) Phone(context.Context) (string, error) {
-	return t.ask("Telefon raqam (+998...): ")
-}
-
-func (t *terminalAuth) Code(context.Context, *tg.AuthSentCode) (string, error) {
-	return t.ask("Telegram yuborgan kod: ")
-}
-
-func (t *terminalAuth) Password(context.Context) (string, error) {
-	fmt.Fprint(t.out, "Ikki bosqichli parol (2FA): ")
-	if term.IsTerminal(int(os.Stdin.Fd())) {
-		b, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Fprintln(t.out)
-		return string(b), err
-	}
-	line, err := t.in.ReadString('\n')
-	if err != nil && line == "" {
-		return "", err
-	}
-	return strings.TrimSpace(line), nil
-}
-
-func (t *terminalAuth) AcceptTermsOfService(context.Context, tg.HelpTermsOfService) error {
-	return nil
-}
-
-func (t *terminalAuth) SignUp(context.Context) (auth.UserInfo, error) {
-	return auth.UserInfo{}, errors.New("this phone number has no Telegram account; sign up in a Telegram app first")
 }
